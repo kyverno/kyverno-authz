@@ -52,11 +52,15 @@ func TestOpenreportsSnapshotSummaryMatchesResults(t *testing.T) {
 		defer close(done)
 		for i := 0; i < events; i++ {
 			for len(sub.eventChan) == cap(sub.eventChan) {
+				if ctx.Err() != nil {
+					return
+				}
 				time.Sleep(time.Microsecond)
 			}
 			handler.Push(ctx, time.Now(), "request", NewResultAccessor(&authv3.CheckResponse{}, nil))
 		}
 	}()
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		report := sub.newReport()
 		total := report.Summary.Pass + report.Summary.Fail + report.Summary.Error
@@ -64,6 +68,7 @@ func TestOpenreportsSnapshotSummaryMatchesResults(t *testing.T) {
 		if total == events {
 			break
 		}
+		require.True(t, time.Now().Before(deadline), "timed out after recording %d of %d events", total, events)
 	}
 	<-done
 }
