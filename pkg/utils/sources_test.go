@@ -33,3 +33,35 @@ func TestStaticSource_IsolatesCompileErrors(t *testing.T) {
 		assert.Equal(t, "bad", compileErrs[0].Policy)
 	}
 }
+
+type exceptionCompiler struct{}
+
+func (exceptionCompiler) Compile(_ *vpolv1.ValidatingPolicy, exceptions []*vpolv1.PolicyException) ([]string, field.ErrorList) {
+	names := []string{}
+	for _, e := range exceptions {
+		names = append(names, e.Name)
+	}
+	return names, nil
+}
+
+func TestStaticSource_MatchesOnlyValidatingPolicyRefs(t *testing.T) {
+	policy := &vpolv1.ValidatingPolicy{ObjectMeta: metav1.ObjectMeta{Name: "policy"}}
+	exception := func(name, kind string) *vpolv1.PolicyException {
+		return &vpolv1.PolicyException{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: vpolv1.PolicyExceptionSpec{
+				EvaluationMode: policy.Spec.EvaluationMode(),
+				PolicyRefs:     []vpolv1.PolicyRef{{Name: "policy", Kind: kind}},
+			},
+		}
+	}
+	exceptions := []*vpolv1.PolicyException{
+		exception("validating", "ValidatingPolicy"),
+		exception("mutating", "MutatingPolicy"),
+		exception("empty", ""),
+	}
+	src := newStatic[[]string](exceptionCompiler{}, []*vpolv1.ValidatingPolicy{policy}, exceptions)
+	data, err := src.Load(context.Background())
+	assert.NoError(t, err)
+	assert.Equal(t, [][]string{{"validating"}}, data)
+}
