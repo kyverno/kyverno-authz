@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -82,4 +83,34 @@ func TestTracker_DrainOnSignal_ServeContextDone(t *testing.T) {
 	stop()
 	tracker.DrainOnSignal(context.Background(), serveCtx, time.Hour, stop)
 	assert.Equal(t, Ready, tracker.Phase())
+}
+
+func TestTracker_ListenersConvergeOnLatestPhase(t *testing.T) {
+	for range 50 {
+		tracker := NewTracker()
+		tracker.Ready()
+		var mu sync.Mutex
+		var last Phase
+		tracker.OnChange(func(p Phase) {
+			mu.Lock()
+			defer mu.Unlock()
+			last = p
+		})
+		var wg sync.WaitGroup
+		for i := range 20 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if i%2 == 0 {
+					tracker.Degraded("source failed")
+				} else {
+					tracker.Ready()
+				}
+			}()
+		}
+		wg.Wait()
+		mu.Lock()
+		assert.Equal(t, tracker.Phase(), last)
+		mu.Unlock()
+	}
 }

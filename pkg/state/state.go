@@ -41,7 +41,10 @@ var phases = []string{string(Starting), string(Syncing), string(Ready), string(D
 
 // Tracker holds the current lifecycle phase. It is safe for concurrent use.
 type Tracker struct {
-	mu        sync.RWMutex
+	mu sync.RWMutex
+	// notifyMu serializes listener delivery. Each delivery reads the phase
+	// under it, so the last delivery always carries the latest phase.
+	notifyMu  sync.Mutex
 	phase     Phase
 	reason    string
 	listeners []func(Phase)
@@ -80,8 +83,13 @@ func (t *Tracker) Serving() bool {
 }
 
 // OnChange registers a callback that runs after every phase change, and once
-// immediately with the current phase.
+// immediately with the current phase. Callbacks run one at a time, and the
+// last call always carries the current phase, so a callback that applies the
+// phase it receives converges on the latest phase. A callback can receive the
+// same phase more than once and must not change the phase itself.
 func (t *Tracker) OnChange(f func(Phase)) {
+	t.notifyMu.Lock()
+	defer t.notifyMu.Unlock()
 	t.mu.Lock()
 	t.listeners = append(t.listeners, f)
 	phase := t.phase
@@ -125,11 +133,23 @@ func (t *Tracker) transition(to Phase, reason string, from ...Phase) {
 	}
 	t.phase = to
 	t.reason = reason
-	listeners := append([]func(Phase){}, t.listeners...)
 	t.mu.Unlock()
-	metrics.RecordServerPhase(string(to), phases...)
+	t.notify()
+}
+
+// notify delivers the current phase to the metrics and every listener.
+// Transitions that complete while a delivery runs trigger another delivery
+// with the newer phase, so observers never stay on a stale phase.
+func (t *Tracker) notify() {
+	t.notifyMu.Lock()
+	defer t.notifyMu.Unlock()
+	t.mu.RLock()
+	phase := t.phase
+	listeners := append([]func(Phase){}, t.listeners...)
+	t.mu.RUnlock()
+	metrics.RecordServerPhase(string(phase), phases...)
 	for _, f := range listeners {
-		f(to)
+		f(phase)
 	}
 }
 
