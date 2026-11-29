@@ -29,6 +29,12 @@ type compositeStore struct {
 	sync.Mutex
 	policies   map[string]*policyState    // keyed by policy namespace/name
 	exceptions map[string]*exceptionState // keyed by polex namespace/name
+	// seeding is true while Sync runs. Deletes processed during that window
+	// are recorded as tombstones so that the seed doesn't re-add objects from
+	// a stale list.
+	seeding           bool
+	deletedPolicies   map[string]struct{}
+	deletedExceptions map[string]struct{}
 }
 
 func newCompositeStore() *compositeStore {
@@ -66,6 +72,9 @@ func (s *compositeStore) handlePolicy(policyKey string, policy *v1.ValidatingPol
 func (s *compositeStore) handlePolicyLocked(policyKey string, policy *v1.ValidatingPolicy, isDelete bool) {
 	policyKey = strings.TrimPrefix(policyKey, "/")
 	if isDelete {
+		if s.seeding {
+			s.deletedPolicies[policyKey] = struct{}{}
+		}
 		delete(s.policies, policyKey)
 		for _, exc := range s.exceptions {
 			delete(exc.references, policyKey)
@@ -112,6 +121,9 @@ func (s *compositeStore) handlePolexLocked(excKey string, exc *v1.PolicyExceptio
 		delete(s.exceptions, excKey)
 	}
 	if isDelete {
+		if s.seeding {
+			s.deletedExceptions[excKey] = struct{}{}
+		}
 		return
 	}
 	excState := &exceptionState{
@@ -133,19 +145,47 @@ func (s *compositeStore) handlePolexLocked(excKey string, exc *v1.PolicyExceptio
 	}
 }
 
-// seedPolicy adds a policy only if no event has stored it yet.
+// beginSeed starts recording deletes, so that a seed from a list taken after
+// this call skips objects that an event deleted in the meantime.
+func (s *compositeStore) beginSeed() {
+	s.Lock()
+	defer s.Unlock()
+	s.seeding = true
+	s.deletedPolicies = map[string]struct{}{}
+	s.deletedExceptions = map[string]struct{}{}
+}
+
+// endSeed stops recording deletes and drops the tombstones.
+func (s *compositeStore) endSeed() {
+	s.Lock()
+	defer s.Unlock()
+	s.seeding = false
+	s.deletedPolicies = nil
+	s.deletedExceptions = nil
+}
+
+// seedPolicy adds a policy only if no event has stored or deleted it since
+// beginSeed.
 func (s *compositeStore) seedPolicy(policyKey string, policy *v1.ValidatingPolicy) {
 	s.Lock()
 	defer s.Unlock()
-	if _, exists := s.policies[strings.TrimPrefix(policyKey, "/")]; !exists {
+	key := strings.TrimPrefix(policyKey, "/")
+	if _, deleted := s.deletedPolicies[key]; deleted {
+		return
+	}
+	if _, exists := s.policies[key]; !exists {
 		s.handlePolicyLocked(policyKey, policy, false)
 	}
 }
 
-// seedPolex adds an exception only if no event has stored it yet.
+// seedPolex adds an exception only if no event has stored or deleted it since
+// beginSeed.
 func (s *compositeStore) seedPolex(excKey string, exc *v1.PolicyException) {
 	s.Lock()
 	defer s.Unlock()
+	if _, deleted := s.deletedExceptions[excKey]; deleted {
+		return
+	}
 	if _, exists := s.exceptions[excKey]; !exists {
 		s.handlePolexLocked(excKey, exc, false)
 	}

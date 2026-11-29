@@ -90,8 +90,13 @@ func newPolicyCache[POLICY any](compositeStore *compositeStore, compiler engine.
 // The informer cache can be synced before the controllers have reconciled
 // every object, so a source that only relies on reconciles can be empty right
 // after startup. Call Sync after the cache has synced and before you mark the
-// server ready. Objects that a reconcile already stored are left untouched.
+// server ready. Objects that a reconcile already stored are left untouched,
+// and objects that a reconcile deleted while Sync runs are not re-added.
 func (k *Kube[POLICY]) Sync(ctx context.Context) error {
+	// record deletes before listing, so that a delete processed between the
+	// list and the seed is not undone by the seed
+	k.store.beginSeed()
+	defer k.store.endSeed()
 	var policies v1.ValidatingPolicyList
 	if err := k.reader.List(ctx, &policies); err != nil {
 		return fmt.Errorf("failed to list policies: %w", err)
