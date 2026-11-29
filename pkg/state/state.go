@@ -102,9 +102,10 @@ func (t *Tracker) Syncing() {
 	t.transition(Syncing, "", Starting)
 }
 
-// Ready moves the server to Ready from Syncing or Degraded.
+// Ready moves the server to Ready from Syncing or Degraded. It has no effect
+// in the Starting phase, so readiness can't bypass the initial sync.
 func (t *Tracker) Ready() {
-	t.transition(Ready, "", Starting, Syncing, Degraded)
+	t.transition(Ready, "", Syncing, Degraded)
 }
 
 // Degraded moves the server from Ready to Degraded. It has no effect before

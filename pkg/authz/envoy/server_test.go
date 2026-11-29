@@ -60,6 +60,7 @@ func TestServer_HealthAndCheckFollowLifecycle(t *testing.T) {
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 
 	// ready: health is SERVING and Check applies the default decision
+	tracker.Syncing()
 	tracker.Ready()
 	assert.Equal(t, healthpb.HealthCheckResponse_SERVING, healthStatus())
 	resp, err := authClient.Check(ctx, &authv3.CheckRequest{})

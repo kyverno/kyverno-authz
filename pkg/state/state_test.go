@@ -52,13 +52,22 @@ func TestTracker_Lifecycle(t *testing.T) {
 
 func TestTracker_SyncingOnlyFromStarting(t *testing.T) {
 	tracker := NewTracker()
+	tracker.Syncing()
 	tracker.Ready()
 	tracker.Syncing()
 	assert.Equal(t, Ready, tracker.Phase())
 }
 
+func TestTracker_ReadyRequiresSyncing(t *testing.T) {
+	tracker := NewTracker()
+	tracker.Ready()
+	assert.Equal(t, Starting, tracker.Phase())
+	assert.False(t, tracker.Serving())
+}
+
 func TestTracker_DrainOnSignal(t *testing.T) {
 	tracker := NewTracker()
+	tracker.Syncing()
 	tracker.Ready()
 	signalCtx, signal := context.WithCancel(context.Background())
 	serveCtx, stop := context.WithCancel(context.Background())
@@ -78,6 +87,7 @@ func TestTracker_DrainOnSignal(t *testing.T) {
 
 func TestTracker_DrainOnSignal_ServeContextDone(t *testing.T) {
 	tracker := NewTracker()
+	tracker.Syncing()
 	tracker.Ready()
 	serveCtx, stop := context.WithCancel(context.Background())
 	stop()
@@ -88,6 +98,7 @@ func TestTracker_DrainOnSignal_ServeContextDone(t *testing.T) {
 func TestTracker_ListenersConvergeOnLatestPhase(t *testing.T) {
 	for range 50 {
 		tracker := NewTracker()
+		tracker.Syncing()
 		tracker.Ready()
 		var mu sync.Mutex
 		var last Phase
