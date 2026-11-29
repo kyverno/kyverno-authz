@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -16,13 +15,15 @@ import (
 )
 
 type openreportsEventSubscriber[Req any] struct {
-	// mu guards results, which the event loop writes while the flush worker reads it.
+	// mu guards results and the allowed, denied, and errored counters. The event
+	// loop updates them together and the flush worker reads them together, so a
+	// report snapshot always counts exactly the events it has recorded.
 	mu            sync.Mutex
 	results       *ringBuffer[openreportsv1alpha1.ReportResult]
+	allowed       int
+	denied        int
+	errored       int
 	client        openreportsclient.OpenreportsV1alpha1Interface
-	allowed       atomic.Int64
-	denied        atomic.Int64
-	errored       atomic.Int64
 	namespace     string
 	reportName    string
 	msgFormat     string
@@ -71,9 +72,7 @@ func (o *openreportsEventSubscriber[Req]) eventLoop(ctx context.Context) {
 				continue
 			}
 
-			o.mu.Lock()
-			o.results.Push(*reportResult)
-			o.mu.Unlock()
+			o.record(reportResult)
 			// no need to do anything further if we are gonna be pushing on an interval
 			if o.flushInterval != nil {
 				continue
@@ -107,13 +106,10 @@ func (o *openreportsEventSubscriber[Req]) newReportResult(t time.Time, r Req, re
 	switch res {
 	case RequestAllowed:
 		reportResult.Result = openreportsv1alpha1.Result("pass")
-		o.allowed.Add(1)
 	case RequestDenied:
 		reportResult.Result = openreportsv1alpha1.Result("fail")
-		o.denied.Add(1)
 	case RequestErrored:
 		reportResult.Result = openreportsv1alpha1.Result("error")
-		o.errored.Add(1)
 	}
 	reportResult.Timestamp = metav1.Timestamp{
 		Seconds: t.Unix(),
@@ -139,6 +135,22 @@ func (o *openreportsEventSubscriber[Req]) newReportResult(t time.Time, r Req, re
 	return reportResult, nil
 }
 
+// record adds a result to the ring buffer and updates the matching counter in
+// one critical section, so a concurrent snapshot sees both or neither.
+func (o *openreportsEventSubscriber[Req]) record(reportResult *openreportsv1alpha1.ReportResult) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.results.Push(*reportResult)
+	switch reportResult.Result {
+	case openreportsv1alpha1.Result("pass"):
+		o.allowed++
+	case openreportsv1alpha1.Result("fail"):
+		o.denied++
+	case openreportsv1alpha1.Result("error"):
+		o.errored++
+	}
+}
+
 //lint:ignore SA5008 reason
 func (o *openreportsEventSubscriber[Req]) newReport() *openreportsv1alpha1.Report {
 	o.mu.Lock()
@@ -149,9 +161,9 @@ func (o *openreportsEventSubscriber[Req]) newReport() *openreportsv1alpha1.Repor
 			Namespace: o.namespace,
 		},
 		Summary: openreportsv1alpha1.ReportSummary{
-			Error: int(o.errored.Load()),
-			Pass:  int(o.allowed.Load()),
-			Fail:  int(o.denied.Load()),
+			Error: o.errored,
+			Pass:  o.allowed,
+			Fail:  o.denied,
 		},
 		Results: o.results.Values(),
 	}

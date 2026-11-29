@@ -36,3 +36,34 @@ func TestOpenreportsConcurrentPushAndFlush(t *testing.T) {
 		return err == nil && report.Summary.Pass+report.Summary.Fail+report.Summary.Error == events && len(report.Results) == 8
 	}, 5*time.Second, time.Millisecond)
 }
+
+// Every snapshot must count exactly the results it contains. The buffer is
+// larger than the number of events, so the summary total must equal the number
+// of results; a counter updated outside the lock breaks this.
+func TestOpenreportsSnapshotSummaryMatchesResults(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	client := fake.NewSimpleClientset()
+	const events = 500
+	handler := NewOpenreportsSubscriber[string](ctx, events, client.OpenreportsV1alpha1(), nil, logr.Discard(), "report", "default", "[%s] request %s: %s")
+	sub := handler.(*openreportsEventSubscriber[string])
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < events; i++ {
+			for len(sub.eventChan) == cap(sub.eventChan) {
+				time.Sleep(time.Microsecond)
+			}
+			handler.Push(ctx, time.Now(), "request", NewResultAccessor(&authv3.CheckResponse{}, nil))
+		}
+	}()
+	for {
+		report := sub.newReport()
+		total := report.Summary.Pass + report.Summary.Fail + report.Summary.Error
+		require.Equal(t, len(report.Results), total, "summary and results come from different snapshots")
+		if total == events {
+			break
+		}
+	}
+	<-done
+}
