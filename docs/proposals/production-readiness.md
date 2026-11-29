@@ -278,7 +278,7 @@ Starting ──► Syncing ──► Ready ──► Draining ──► Stopped
 - Each replica owns one `Report` segment, named `kyverno-authz-<pod>`, with an `ownerReference` to its Pod so it's deleted with the Pod.
 - A segment is a ring buffer of at most `--report-max-entries` results (default 100) and at most `--report-max-bytes` (default 256 KiB, well under the etcd limit).
 - Each segment is labeled `kyverno-authz.io/log=<deployment>`. Readers (CLI, UI, Policy Reporter) list segments by that label and merge them by timestamp.
-- **Global bound.** You configure one budget for the whole log, `--report-max-total-entries` (default 1000) and `--report-max-total-bytes` (default 2 MiB). Each replica derives its segment limit by dividing the budget by the current replica count, which the leader publishes in a Lease annotation and updates when the Deployment scales. Total size therefore stays within the budget at any replica count. When the per-replica share drops below a minimum (for example, 10 entries), replicas stop writing segments and record decisions only in the tier 2 summary.
+- **Global bound with fixed writer slots.** You configure one budget for the whole log, `--report-max-total-entries` (default 1000) and `--report-max-total-bytes` (default 2 MiB), and a fixed number of writer slots, `--report-writer-slots` (default 10). Each slot gets a fixed share, budget ÷ slots, that never changes at runtime, so no segment needs to shrink when you scale. A replica writes a segment only while it holds a slot, which it claims as a slot Lease (`kyverno-authz-report-slot-<n>`) and renews. Because a Lease has one holder at a time, at most `slots` segments exist, and total size is at most the budget at any replica count, including during scale-up. Replicas without a slot record decisions only in the tier 2 summary. When a Pod is deleted, its owner reference removes its segment, and its Lease expires so another replica can claim the slot.
 - **Sidecars** share a separate global budget per namespace, computed the same way, and you can turn sidecar segments off.
 - Writes are batched every `--report-flush-interval` (default 10s) and rate-limited. If the API server is slow, the oldest results are dropped and counted in a metric.
 
@@ -397,7 +397,7 @@ samples/
 
 ### M0: Hygiene
 
-1. Clean up the main checkout, and land #237 (fe9504b).
+1. Clean up the main checkout. https://github.com/kyverno/kyverno-authz/pull/237 has already merged, so verify that `main` builds and passes CI with its dependency updates.
 2. PR: fix the kube source deadlock and the exception-store bugs. Cherry-pick these from `agent-router-extproc`, with their tests.
 3. PR: add the report buffer mutex (from `agent-router-demo`).
 4. PR: pin Kyverno CRDs in CI to a released `kyverno-api` chart version.
