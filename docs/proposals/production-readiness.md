@@ -135,7 +135,7 @@ Other related chart settings:
 ### Proposal
 
 1. Add `kyverno-authz-server` to the Kyverno chart as a dependency with `condition: authz.enabled` (default `false`).
-2. Kyverno Authz **never** installs `policies.kyverno.io` CRDs. In the Kyverno chart, the CRDs come from `kyverno-api`. For a standalone install, the authz chart declares the same `kyverno-api` dependency, behind its own `crds.install` condition.
+2. Kyverno Authz **never** installs `policies.kyverno.io` CRDs, in any install mode. In the Kyverno chart, the CRDs come from the parent chart's `kyverno-api` dependency. For a standalone install, the CRDs are a prerequisite: you install the `kyverno-api` chart (or the Kyverno chart) first, and the authz chart fails fast with a clear message if the CRDs are missing. This keeps a single owner for the CRDs, so uninstalling authz never removes CRDs that Kyverno uses.
 3. Align versions. Authz builds against `kyverno/api v0.0.1-alpha.5`, but the Kyverno chart pins the `kyverno-api` chart at `0.0.1-alpha.2`. Publish a compatibility matrix, and add a CI job that installs the authz chart on top of each supported Kyverno chart version.
 4. Parent chart values pass through to authz: the exception namespace, OpenReports enablement, and reports-server enablement.
 5. Fold the sidecar injector into the authz chart as an optional component (`sidecarInjector.enabled`).
@@ -278,7 +278,8 @@ Starting ──► Syncing ──► Ready ──► Draining ──► Stopped
 - Each replica owns one `Report` segment, named `kyverno-authz-<pod>`, with an `ownerReference` to its Pod so it's deleted with the Pod.
 - A segment is a ring buffer of at most `--report-max-entries` results (default 100) and at most `--report-max-bytes` (default 256 KiB, well under the etcd limit).
 - Each segment is labeled `kyverno-authz.io/log=<deployment>`. Readers (CLI, UI, Policy Reporter) list segments by that label and merge them by timestamp.
-- Total size is at most replicas × max entries. Sidecars use a much smaller per-pod limit, and you can turn sidecar segments off.
+- **Global bound.** You configure one budget for the whole log, `--report-max-total-entries` (default 1000) and `--report-max-total-bytes` (default 2 MiB). Each replica derives its segment limit by dividing the budget by the current replica count, which the leader publishes in a Lease annotation and updates when the Deployment scales. Total size therefore stays within the budget at any replica count. When the per-replica share drops below a minimum (for example, 10 entries), replicas stop writing segments and record decisions only in the tier 2 summary.
+- **Sidecars** share a separate global budget per namespace, computed the same way, and you can turn sidecar segments off.
 - Writes are batched every `--report-flush-interval` (default 10s) and rate-limited. If the API server is slow, the oldest results are dropped and counted in a metric.
 
 **Tier 2: summary, one per policy.**
@@ -347,7 +348,7 @@ The same binary and flags run in both modes. The chart renders either a Deployme
 
 ## Observability
 
-- **Metrics:** use bounded labels (policy, mode, result, and route name instead of raw path). Add per-policy latency, snapshot age, source sync status, dropped report entries, and JWKS cache hits.
+- **Metrics:** by default, use only labels with a fixed set of values, such as mode, result, and source type. Don't use paths, hosts, routes, or policy names as labels by default, because their number grows with configuration. Per-policy detail belongs in the tier 2 summary reports. An opt-in flag (`--metrics-policy-labels`) adds a policy-name label for small installations. Add metrics for evaluation latency, snapshot age, source sync status, dropped report entries, and JWKS cache hits.
 - **Tracing:** add OpenTelemetry tracing, propagating trace context from Envoy and agentgateway.
 - **Logs:** turn off stdout decision logs by default, and use the same allow-list redaction as reports.
 - **Chart:** add an optional ServiceMonitor, and Grafana dashboards that plug into the Kyverno chart's `grafana` sub-chart.
