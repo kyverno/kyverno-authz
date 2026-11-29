@@ -10,10 +10,13 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
-// RunGrpc serves until ctx is done, then stops gracefully. If shutdownTimeout
-// is positive and in-flight requests don't finish in time, it stops the server
-// forcibly.
+// RunGrpc serves until ctx is done, then stops gracefully. If in-flight
+// requests don't finish within shutdownTimeout, it stops the server forcibly.
+// A shutdownTimeout of zero or less means DefaultShutdownTimeout.
 func RunGrpc(ctx context.Context, server *grpc.Server, listener net.Listener, shutdownTimeout time.Duration) error {
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = DefaultShutdownTimeout
+	}
 	logger := ctrl.LoggerFrom(ctx).
 		WithValues("address", listener.Addr()).
 		WithValues("network", listener.Addr().Network())
@@ -37,10 +40,6 @@ func RunGrpc(ctx context.Context, server *grpc.Server, listener net.Listener, sh
 			server.GracefulStop()
 			close(stopped)
 		}()
-		if shutdownTimeout <= 0 {
-			<-stopped
-			return
-		}
 		timer := time.NewTimer(shutdownTimeout)
 		defer timer.Stop()
 		select {

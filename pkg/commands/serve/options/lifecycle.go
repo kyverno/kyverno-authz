@@ -24,7 +24,7 @@ func (o *Lifecycle) AddFlags(flags *pflag.FlagSet) {
 	flags.IntVar(&o.MinPolicies, "min-policies", 0, "Minimum number of policies that must load before the server becomes ready")
 	flags.BoolVar(&o.Strict, "strict", false, "Stay not ready, or keep the last known good policies, when any policy fails to compile, instead of excluding the failing policies")
 	flags.DurationVar(&o.DrainDelay, "drain-delay", 0, "Time to keep serving after a termination signal while readiness fails, so that load balancers stop sending traffic")
-	flags.DurationVar(&o.ShutdownTimeout, "shutdown-timeout", 10*time.Second, "Maximum time to wait for in-flight requests during a graceful shutdown")
+	flags.DurationVar(&o.ShutdownTimeout, "shutdown-timeout", 10*time.Second, "Maximum time to wait for in-flight requests during a graceful shutdown, after which the server stops forcibly; must be greater than zero")
 }
 
 // Validate checks the flag values and returns the parsed default decision.
@@ -39,8 +39,8 @@ func (o *Lifecycle) Validate() (authz.DefaultDecision, error) {
 	if o.DrainDelay < 0 {
 		return "", fmt.Errorf("invalid --drain-delay %s, must be zero or greater", o.DrainDelay)
 	}
-	if o.ShutdownTimeout < 0 {
-		return "", fmt.Errorf("invalid --shutdown-timeout %s, must be zero or greater", o.ShutdownTimeout)
+	if o.ShutdownTimeout <= 0 {
+		return "", fmt.Errorf("invalid --shutdown-timeout %s, must be greater than zero", o.ShutdownTimeout)
 	}
 	return decision, nil
 }

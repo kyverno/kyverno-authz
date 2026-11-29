@@ -11,7 +11,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
-// DefaultShutdownTimeout bounds how long a graceful HTTP shutdown waits for in-flight requests.
+// DefaultShutdownTimeout bounds how long a graceful shutdown waits for in-flight
+// requests when the caller passes a timeout of zero or less.
 const DefaultShutdownTimeout = 10 * time.Second
 
 func RunHttp(ctx context.Context, server *http.Server, certFile, keyFile string) error {
@@ -19,7 +20,8 @@ func RunHttp(ctx context.Context, server *http.Server, certFile, keyFile string)
 }
 
 // RunHttpWithTimeout serves until ctx is done, then shuts down gracefully and
-// waits at most shutdownTimeout for in-flight requests.
+// waits at most shutdownTimeout for in-flight requests. A shutdownTimeout of
+// zero or less means DefaultShutdownTimeout.
 func RunHttpWithTimeout(ctx context.Context, server *http.Server, certFile, keyFile string, shutdownTimeout time.Duration) error {
 	if shutdownTimeout <= 0 {
 		shutdownTimeout = DefaultShutdownTimeout

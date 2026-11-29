@@ -45,7 +45,7 @@ kyverno-authz serve envoy authz-server [flags]
       --report-flush-interval string         how often do results get flushed into the openreports report (if active)
       --reports-filter string                Comma-separated OpenReports results to store: pass,fail,error,warn,skip (does not filter logs or metrics) (default "fail,error")
       --result-buffer-size int               Event buffer size for openreports, note that if the total exceeded the 1MB etcd limit, report flushing will error (default 500)
-      --shutdown-timeout duration            Maximum time to wait for in-flight requests during a graceful shutdown (default 10s)
+      --shutdown-timeout duration            Maximum time to wait for in-flight requests during a graceful shutdown, after which the server stops forcibly; must be greater than zero (default 10s)
       --strict                               Stay not ready, or keep the last known good policies, when any policy fails to compile, instead of excluding the failing policies
 ```
 

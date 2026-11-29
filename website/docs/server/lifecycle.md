@@ -51,7 +51,7 @@ The binary defaults to `allow` for backward compatibility. The Helm chart defaul
 | `--min-policies` | `0` | Minimum number of policies that must load before the server becomes ready. After the server is ready, a refresh that loads fewer policies keeps the last known good snapshot. |
 | `--strict` | `false` | Treat any policy compile error as a failed load instead of excluding the failing policy. |
 | `--drain-delay` | `0s` | Time to keep serving after `SIGTERM` while readiness fails. |
-| `--shutdown-timeout` | `10s` | Maximum time to wait for in-flight requests during a graceful shutdown. |
+| `--shutdown-timeout` | `10s` | Maximum time to wait for in-flight requests during a graceful shutdown. After the timeout, the server stops and closes the remaining connections. The value must be greater than zero. |
 
 In the Helm chart, set these flags with `config.defaultDecision`, `config.minPolicies`, `config.strict`, `config.drainDelay`, and `config.shutdownTimeout`. Keep `authzServer.pod.terminationGracePeriodSeconds` greater than the drain delay plus the shutdown timeout.
 
