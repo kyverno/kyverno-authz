@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -15,11 +15,15 @@ import (
 )
 
 type openreportsEventSubscriber[Req any] struct {
+	// mu guards results and the allowed, denied, and errored counters. The event
+	// loop updates them together and the flush worker reads them together, so a
+	// report snapshot always counts exactly the events it has recorded.
+	mu            sync.Mutex
 	results       *ringBuffer[openreportsv1alpha1.ReportResult]
+	allowed       int
+	denied        int
+	errored       int
 	client        openreportsclient.OpenreportsV1alpha1Interface
-	allowed       atomic.Int64
-	denied        atomic.Int64
-	errored       atomic.Int64
 	namespace     string
 	reportName    string
 	msgFormat     string
@@ -35,8 +39,7 @@ func NewOpenreportsSubscriber[Req any](ctx context.Context, bufferSize int,
 	logger logr.Logger,
 	reportName, ns, msgFormat string) EventIface[Req] {
 	o := &openreportsEventSubscriber[Req]{
-		client: orClient,
-		// we don't need the ring buffer to contain a mutex because in all cases we process events serially
+		client:     orClient,
 		results:    NewRingBuffer[openreportsv1alpha1.ReportResult](bufferSize),
 		namespace:  ns,
 		reportName: reportName,
@@ -69,7 +72,7 @@ func (o *openreportsEventSubscriber[Req]) eventLoop(ctx context.Context) {
 				continue
 			}
 
-			o.results.Push(*reportResult)
+			o.record(reportResult)
 			// no need to do anything further if we are gonna be pushing on an interval
 			if o.flushInterval != nil {
 				continue
@@ -103,13 +106,10 @@ func (o *openreportsEventSubscriber[Req]) newReportResult(t time.Time, r Req, re
 	switch res {
 	case RequestAllowed:
 		reportResult.Result = openreportsv1alpha1.Result("pass")
-		o.allowed.Add(1)
 	case RequestDenied:
 		reportResult.Result = openreportsv1alpha1.Result("fail")
-		o.denied.Add(1)
 	case RequestErrored:
 		reportResult.Result = openreportsv1alpha1.Result("error")
-		o.errored.Add(1)
 	}
 	reportResult.Timestamp = metav1.Timestamp{
 		Seconds: t.Unix(),
@@ -135,28 +135,48 @@ func (o *openreportsEventSubscriber[Req]) newReportResult(t time.Time, r Req, re
 	return reportResult, nil
 }
 
+// record adds a result to the ring buffer and updates the matching counter in
+// one critical section, so a concurrent snapshot sees both or neither.
+func (o *openreportsEventSubscriber[Req]) record(reportResult *openreportsv1alpha1.ReportResult) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.results.Push(*reportResult)
+	switch reportResult.Result {
+	case openreportsv1alpha1.Result("pass"):
+		o.allowed++
+	case openreportsv1alpha1.Result("fail"):
+		o.denied++
+	case openreportsv1alpha1.Result("error"):
+		o.errored++
+	}
+}
+
 //lint:ignore SA5008 reason
 func (o *openreportsEventSubscriber[Req]) newReport() *openreportsv1alpha1.Report {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	return &openreportsv1alpha1.Report{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      o.reportName,
 			Namespace: o.namespace,
 		},
 		Summary: openreportsv1alpha1.ReportSummary{
-			Error: int(o.errored.Load()),
-			Pass:  int(o.allowed.Load()),
-			Fail:  int(o.denied.Load()),
+			Error: o.errored,
+			Pass:  o.allowed,
+			Fail:  o.denied,
 		},
 		Results: o.results.Values(),
 	}
 }
 
 func (o *openreportsEventSubscriber[Req]) pushReport(ctx context.Context) {
+	// snapshot the results and summary under the lock before any API calls
+	snapshot := o.newReport()
 	rep, err := o.client.Reports(o.namespace).Get(ctx, o.reportName, metav1.GetOptions{})
 	if err != nil {
 		if errors.IsNotFound(err) {
 			// create it
-			rep = o.newReport()
+			rep = snapshot
 			_, err := o.client.Reports(o.namespace).Create(ctx, rep, metav1.CreateOptions{})
 			if err != nil {
 				o.logger.Error(err, "error creating report")
@@ -171,12 +191,12 @@ func (o *openreportsEventSubscriber[Req]) pushReport(ctx context.Context) {
 
 	// its already there, update it
 	// update the results in the report to be whats in the ring buffer
-	rep.Results = o.results.Values()
+	rep.Results = snapshot.Results
 
 	// update the report summary
-	rep.Summary.Error = int(o.errored.Load())
-	rep.Summary.Pass = int(o.allowed.Load())
-	rep.Summary.Fail = int(o.denied.Load())
+	rep.Summary.Error = snapshot.Summary.Error
+	rep.Summary.Pass = snapshot.Summary.Pass
+	rep.Summary.Fail = snapshot.Summary.Fail
 
 	_, err = o.client.Reports(o.namespace).Update(ctx, rep, metav1.UpdateOptions{})
 	if err != nil {
