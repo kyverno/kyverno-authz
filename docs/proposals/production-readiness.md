@@ -60,7 +60,7 @@ Severity: **P0** blocks production use, **P1** is needed for GA, and **P2** can 
 
 | # | Sev | Finding | Evidence | Status |
 |---|---|---|---|---|
-| S1 | P0 | Requests that match no policy are allowed. That includes an empty or unsynced cache, a deleted policy, and an exception that skips a policy. | `pkg/authz/envoy/service.go`; HTTP authorizer `if result == nil` | Readiness gating and an opt-in `deny` default in https://github.com/kyverno/kyverno-authz/pull/259 |
+| S1 | P0 | Requests that match no policy are allowed. That includes an empty or unsynced cache, a deleted policy, and an exception that skips a policy. | `pkg/authz/envoy/service.go`; HTTP authorizer `if result == nil` Partly addressed. https://github.com/kyverno/kyverno-authz/pull/259 handles the empty or unsynced cache. The other cases stay allowed until P2 is decided. |
 | S2 | P0 | Credentials leak into stdout, Kubernetes Events, and reports, because the whole request is serialized, including `authorization`, cookies, and the body. | `pkg/events/writer.go`, `pkg/events/openreports.go` | https://github.com/kyverno/kyverno-authz/pull/262 |
 | S3 | P0 | Any user who can create a `PolicyException` in any namespace can exempt any authz policy. | `pkg/engine/sources` exception handling | Open |
 | S4 | P0 | `spec.expiresAt` on exceptions is never enforced, and an exception with no `matchConditions` exempts every request. | No references to `ExpiresAt` under `pkg/` | Open |
@@ -87,7 +87,7 @@ Severity: **P0** blocks production use, **P1** is needed for GA, and **P2** can 
 - There is no OpenTelemetry tracing.
 - RBAC is broader than needed: the server can patch every `ValidatingWebhookConfiguration` and has full access to reports and Secrets.
 - The chart has no values for TLS or `ext_proc`, and no PodDisruptionBudget, ServiceMonitor, or NetworkPolicy.
-- CI pulls Kyverno CRDs from `kyverno/kyverno@main` instead of a pinned version.
+- The `install-vpol` Makefile target, which the e2e jobs use, installs the `ValidatingPolicy` CRD from the `kyverno/kyverno` `main` branch instead of a released version. Several examples and docs do the same.
 
 ## Proposals
 
@@ -99,8 +99,8 @@ Each proposal names who decides it. "Kyverno Authz maintainers" means this repos
 | P2 | Default decision for requests that match no policy | Kyverno Authz maintainers | Open question |
 | P3 | Allow-list redaction for decision records | Kyverno Authz maintainers | https://github.com/kyverno/kyverno-authz/pull/262 |
 | P4 | Exception namespace | Kyverno Authz maintainers, aligned with Kyverno | Needs an issue |
-| P5 | Each controller manages only its own policies | Kyverno and Kyverno Authz maintainers | https://github.com/kyverno/kyverno/issues/18611 |
-| P6 | Evaluation mode names | `kyverno/api` maintainers | Needs an issue in `kyverno/api` |
+| P5 | Each controller manages only its own policies | Kyverno and Kyverno Authz maintainers | Kyverno side merged in https://github.com/kyverno/kyverno/pull/18645. Authz side needs an issue. |
+| P6 | Evaluation mode names | `kyverno/api` maintainers | Proposal in https://github.com/kyverno/kyverno/issues/18611#issuecomment-6864534858. Needs an issue in `kyverno/api`. |
 | P7 | Bounded decision reports | Kyverno Authz maintainers, with reports-server maintainers | Needs a design proposal |
 | P8 | `ext_proc` as a supported feature | Kyverno Authz maintainers | Needs an issue |
 | P9 | Deployment and sidecar models | Kyverno Authz maintainers | Needs an issue |
@@ -144,9 +144,16 @@ Accept authorization exceptions only from a configured namespace, like Kyverno's
 
 ### P5: Each controller manages only its own policies
 
-Kyverno and Kyverno Authz both read `ValidatingPolicy` and `PolicyException` objects. Today, Kyverno treats every mode other than `JSON` as `Kubernetes` (`pkg/cel/policies/vpol/compiler/compiler.go`), so it may try to compile authz policies. The authz validation webhook matches every `ValidatingPolicy` with `failurePolicy: Fail`, so an outage of authz can block writes of Kyverno admission policies.
+Kyverno and Kyverno Authz both read `ValidatingPolicy` and `PolicyException` objects. Each controller should select, validate, and report on only the modes it owns, so neither can block or change the other's policies.
 
-Each controller would select, validate, and report on only the modes it owns. A CI job with both controllers installed would confirm the behavior. The Kyverno side is tracked in https://github.com/kyverno/kyverno/issues/18611.
+The Kyverno side is done. https://github.com/kyverno/kyverno/pull/18645 makes Kyverno process only policies and exceptions with an empty, `Kubernetes`, or `JSON` mode, and scopes its webhooks with `matchConditions`.
+
+The remaining work is in Kyverno Authz:
+
+- The authz validation webhook matches every `ValidatingPolicy` with `failurePolicy: Fail`, so an authz outage blocks writes of Kyverno admission policies. Scope it with `matchConditions` on the modes Kyverno Authz owns.
+- Validate `PolicyException` objects for the authz modes.
+- Treat an empty exception `evaluationMode` as `Kubernetes`, as Kyverno does, so authz never applies an exception without a mode.
+- Add a CI job with both controllers installed.
 
 ### P6: Evaluation mode names
 
@@ -162,8 +169,9 @@ The `ext_proc` branches add a new mode, `EnvoyProcessor`. Current values:
 
 Options for the `ext_proc` mode:
 
-- **Name modes after the protocol:** `ExtAuthz` (keeping `Envoy` as an alias) and `ExtProc`. agentgateway and other proxies speak the same protocols as Envoy, so a protocol name fits them too. This renames an existing value.
-- **Add `EnvoyExtProc`** and keep `Envoy`. This needs no rename, but the name ties the mode to one proxy.
+- **Prefix proxy-specific modes with the proxy name:** `EnvoyExtAuthz` (keeping `Envoy` as a deprecated alias) and `EnvoyExtProc`, with `HTTP` unchanged. This is proposed in https://github.com/kyverno/kyverno/issues/18611#issuecomment-6864534858, along with moving all mode constants to `kyverno/api`. agentgateway speaks the Envoy protocols, so it uses these modes too.
+- **Name modes after the protocol only:** `ExtAuthz` and `ExtProc`. These are shorter, but they don't say which protocol family they come from.
+- **Keep `Envoy` and add `EnvoyExtProc`.** This needs no rename, but `Envoy` stays ambiguous once there are two Envoy protocols.
 - **Keep `Envoy` and add a phase field.** This avoids a new mode, but mixes two protocols with different inputs and outputs.
 
 Mode constants belong in `kyverno/api`, so its maintainers decide. Avoid merging `EnvoyProcessor` until then.
@@ -214,7 +222,7 @@ This order assumes agreement on the proposals. Each item gets an issue before an
 
 1. Fix the correctness and security bugs that don't need a design decision: C1, C2, C3, and S2.
 2. Readiness gating (P1), then the default decision (P2) once there's agreement.
-3. Exception rules (P4) and webhook scoping (P5).
+3. Exception rules (P4) and authz webhook scoping (P5).
 4. Mode names (P6), after `kyverno/api` maintainers agree.
 5. The decision reports design proposal (P7).
 6. The reworked `ext_proc` (P8), and agentgateway and Envoy Gateway e2e tests.
@@ -225,7 +233,7 @@ This order assumes agreement on the proposals. Each item gets an issue before an
 
 1. **Default decision:** keep `allow`, switch to `deny`, or warn for one release first? (P2)
 2. **Exception namespace:** separate from Kyverno's, or shared? (P4)
-3. **Mode names:** protocol-based names, `EnvoyExtProc`, or a phase field? (P6)
+3. **Mode names:** `EnvoyExtAuthz` and `EnvoyExtProc`, protocol-only names, or a phase field? (P6)
 4. **Reports:** are per-policy summaries enough, or do users need a recent decision log? (P7)
 5. **`ext_proc`:** a supported feature, or samples only? (P8)
 6. **Sidecar identity:** bind RBAC to the app's service account, or use a dedicated one? (P9)
