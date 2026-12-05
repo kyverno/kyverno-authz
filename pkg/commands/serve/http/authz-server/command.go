@@ -100,6 +100,13 @@ func Command() *cobra.Command {
 					var group wait.Group
 					// wait all tasks in the group are over
 					defer group.Wait()
+					// if setup fails, stop the tasks already started, so that group.Wait returns
+					started := false
+					defer func() {
+						if !started {
+							cancel()
+						}
+					}()
 					// track the server lifecycle
 					tracker := state.NewTracker()
 					// on termination signal, fail readiness, wait for the drain delay, then stop
@@ -296,6 +303,8 @@ func Command() *cobra.Command {
 						defer cancel()
 						serverErr = authServer.Run(ctx)
 					})
+					// setup succeeded, the tasks run until the context is cancelled
+					started = true
 					return nil
 				}(signalCtx)
 				return multierr.Combine(err, probesErr, serverErr, mgrErr, syncErr)

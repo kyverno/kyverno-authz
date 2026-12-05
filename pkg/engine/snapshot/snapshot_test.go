@@ -9,9 +9,11 @@ import (
 
 	"github.com/kyverno/kyverno-authz/pkg/engine"
 	"github.com/kyverno/kyverno-authz/pkg/state"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/multierr"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 )
 
 // fakeSource returns whatever the test sets.
@@ -190,4 +192,27 @@ func TestRun_RetriesUntilReadyAndRefreshesOnTrigger(t *testing.T) {
 
 	cancel()
 	<-done
+}
+
+func TestLoad_CallersCannotChangeTheSnapshot(t *testing.T) {
+	inner := &fakeSource{data: []string{"a", "b"}}
+	src, _ := newSyncing(inner, Options{})
+	require.NoError(t, src.Refresh(context.Background()))
+	data, _ := src.Load(context.Background())
+	data[0] = "mutated"
+	src.Current().Policies[1] = "mutated"
+	data, _ = src.Load(context.Background())
+	assert.Equal(t, []string{"a", "b"}, data)
+}
+
+func TestRefresh_RejectedLoadKeepsCompileErrorMetric(t *testing.T) {
+	inner := &fakeSource{data: []string{"good", "flaky"}}
+	src, _ := newSyncing(inner, Options{Strict: true})
+	require.NoError(t, src.Refresh(context.Background()))
+	// strict mode rejects this load, so the published snapshot still evaluates "flaky"
+	inner.set([]string{"good"}, &engine.CompileError{Policy: "flaky", Err: errors.New("syntax error")})
+	assert.Error(t, src.Refresh(context.Background()))
+	count, err := testutil.GatherAndCount(ctrlmetrics.Registry, "authz_policy_compile_errors")
+	require.NoError(t, err)
+	assert.Equal(t, 0, count)
 }

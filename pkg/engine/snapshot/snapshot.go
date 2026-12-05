@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -86,19 +87,27 @@ func New[POLICY any](inner core.Source[POLICY], tracker *state.Tracker, opts Opt
 	}
 }
 
-// Load implements core.Source. It returns the policies of the current
-// snapshot, or ErrNotReady if no snapshot is published yet.
+// Load implements core.Source. It returns a copy of the policies of the
+// current snapshot, so callers can't change the snapshot, or ErrNotReady if no
+// snapshot is published yet.
 func (s *Source[POLICY]) Load(_ context.Context) ([]POLICY, error) {
 	snapshot := s.current.Load()
 	if snapshot == nil {
 		return nil, ErrNotReady
 	}
-	return snapshot.Policies, nil
+	return slices.Clone(snapshot.Policies), nil
 }
 
-// Current returns the current snapshot, or nil if none is published yet.
+// Current returns a copy of the current snapshot, or nil if none is published yet.
 func (s *Source[POLICY]) Current() *Snapshot[POLICY] {
-	return s.current.Load()
+	snapshot := s.current.Load()
+	if snapshot == nil {
+		return nil
+	}
+	out := *snapshot
+	out.Policies = slices.Clone(snapshot.Policies)
+	out.Excluded = slices.Clone(snapshot.Excluded)
+	return &out
 }
 
 // Trigger requests a refresh. It never blocks.
@@ -130,7 +139,6 @@ func (s *Source[POLICY]) Refresh(ctx context.Context) error {
 	}
 	s.excluded = excludedSet
 	sort.Strings(excluded)
-	metrics.RecordPolicyCompileErrors(excluded...)
 	var reject error
 	switch {
 	case len(otherErrs) > 0:
@@ -156,6 +164,8 @@ func (s *Source[POLICY]) Refresh(ctx context.Context) error {
 		CreatedAt: time.Now(),
 	}
 	s.current.Store(snapshot)
+	// record compile errors only for a published snapshot, so the metric matches the policies in use
+	metrics.RecordPolicyCompileErrors(excluded...)
 	metrics.RecordSnapshot(snapshot.Version, len(snapshot.Policies), snapshot.CreatedAt)
 	if s.tracker.Phase() != state.Ready {
 		logger.Info("Policy snapshot published", "version", snapshot.Version, "policies", len(snapshot.Policies), "excluded", len(excluded))
