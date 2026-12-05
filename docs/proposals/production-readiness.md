@@ -60,7 +60,7 @@ Severity: **P0** blocks production use, **P1** is needed for GA, and **P2** can 
 
 | # | Sev | Finding | Evidence | Status |
 |---|---|---|---|---|
-| S1 | P0 | Requests that match no policy are allowed. That includes an empty or unsynced cache, a deleted policy, and an exception that skips a policy. | `pkg/authz/envoy/service.go`; HTTP authorizer `if result == nil` Partly addressed. https://github.com/kyverno/kyverno-authz/pull/259 handles the empty or unsynced cache. The other cases stay allowed until P2 is decided. |
+| S1 | P0 | Requests that match no policy are allowed. That includes an empty or unsynced cache, a deleted policy, and an exception that skips a policy. | `pkg/authz/envoy/service.go`; HTTP authorizer `if result == nil` | Partly addressed. https://github.com/kyverno/kyverno-authz/pull/259 handles the empty or unsynced cache. The other cases stay allowed until P2 is decided. |
 | S2 | P0 | Credentials leak into stdout, Kubernetes Events, and reports, because the whole request is serialized, including `authorization`, cookies, and the body. | `pkg/events/writer.go`, `pkg/events/openreports.go` | https://github.com/kyverno/kyverno-authz/pull/262 |
 | S3 | P0 | Any user who can create a `PolicyException` in any namespace can exempt any authz policy. | `pkg/engine/sources` exception handling | Open |
 | S4 | P0 | `spec.expiresAt` on exceptions is never enforced, and an exception with no `matchConditions` exempts every request. | No references to `ExpiresAt` under `pkg/` | Open |
