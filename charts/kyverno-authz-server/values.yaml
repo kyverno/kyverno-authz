@@ -56,9 +56,8 @@ config:
     # - file:///data/kyverno-authz-server
 
   # -- Decision for requests that match no policy (`allow` or `deny`).
-  # The chart defaults to `deny` so that an empty or partially loaded policy set fails closed.
-  # Set it to `allow` to restore the behavior of chart versions before this setting existed.
-  defaultDecision: deny
+  # Set it to `deny` to fail closed when no policy matches a request.
+  defaultDecision: allow
 
   # -- Minimum number of policies that must load before the server becomes ready.
   # Keep `0` when you install policies after the server (for example, with `helm install --wait`),

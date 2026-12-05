@@ -41,7 +41,7 @@ When a policy fails to compile, the server excludes that policy from the snapsho
 | `allow` | `OK` | `200` |
 | `deny` | `PERMISSION_DENIED` with HTTP `403` | `403` |
 
-The binary defaults to `allow` for backward compatibility. The Helm chart defaults to `deny`.
+The binary and the Helm chart both default to `allow`, which matches the behavior before this flag existed. To fail closed when no policy matches, set `deny`. With `deny`, a policy exception that skips the only matching policy also denies the request, so add a policy that allows the traffic you want to exempt.
 
 ## Flags
 

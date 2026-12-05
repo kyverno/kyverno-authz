@@ -42,7 +42,7 @@ helm install kyverno-authz-server --namespace kyverno --create-namespace kyverno
 | config.http.outputExpression | string | `""` | CEL: expression applied to outgoing responses |
 | config.sources.kube | bool | `true` | Enable in-cluster kubernetes policy source |
 | config.sources.external | list | `[]` | External policy sources |
-| config.defaultDecision | string | `"deny"` | Decision for requests that match no policy (`allow` or `deny`). The chart defaults to `deny` so that an empty or partially loaded policy set fails closed. Set it to `allow` to restore the behavior of chart versions before this setting existed. |
+| config.defaultDecision | string | `"allow"` | Decision for requests that match no policy (`allow` or `deny`). Set it to `deny` to fail closed when no policy matches a request. |
 | config.minPolicies | int | `0` | Minimum number of policies that must load before the server becomes ready. Keep `0` when you install policies after the server (for example, with `helm install --wait`), because a higher value keeps the server from becoming ready until the policies exist. |
 | config.strict | bool | `false` | When a policy fails to compile, keep the server not ready (or keep the last known good policies) instead of excluding the failing policy and serving the others. |
 | config.drainDelay | string | `"5s"` | Time to keep serving after a termination signal while readiness fails, so that load balancers stop sending traffic. |
