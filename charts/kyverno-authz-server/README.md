@@ -34,6 +34,7 @@ helm install kyverno-authz-server --namespace kyverno --create-namespace kyverno
 | rbac.serviceAccount.name | string | `nil` | The ServiceAccount name |
 | rbac.serviceAccount.annotations | object | `{}` | Annotations for the ServiceAccount |
 | config.type | string | `"envoy"` | Authz server type (`envoy` or `http`) |
+| config.logFields | list | `[]` | Fields to include in JSON event messages. Leave empty to keep the default text format. |
 | config.grpc.network | string | `"tcp"` | GRPC network type (tcp, unix, etc.) |
 | config.grpc.address | string | `":9081"` | GRPC address |
 | config.http.address | string | `":9081"` | HTTP address |

@@ -52,6 +52,7 @@ func Command() *cobra.Command {
 		inputExpression       string
 		outputExpression      string
 		msgFormat             string
+		logFields             events.LogFields
 		eventsEnabled         bool
 		openreportsEnabled    bool
 		reportFlushInterval   string
@@ -118,6 +119,7 @@ func Command() *cobra.Command {
 
 						// initialize compiler
 						compiler := vpolcompiler.NewCompiler[dynamic.Interface, *httplib.CheckRequest, *httplib.CheckResponse](dynclient)
+						compiler.AuditAnnotations = logFields["auditAnnotations"]
 
 						namespace, _, err := kubeConfig.Namespace()
 						if err != nil {
@@ -220,6 +222,7 @@ func Command() *cobra.Command {
 						}
 					} else {
 						compiler := vpolcompiler.NewCompiler[dynamic.Interface, *httplib.CheckRequest, *httplib.CheckResponse](nil)
+						compiler.AuditAnnotations = logFields["auditAnnotations"]
 						rOpts, nOpts, err := ocifs.RegistryOpts(nil, allowInsecureRegistry)
 						if err != nil {
 							return fmt.Errorf("failed to initialize registry opts: %w", err)
@@ -249,7 +252,7 @@ func Command() *cobra.Command {
 						OutputExpression: outputExpression,
 					}
 
-					ev := events.NewComposite(httpEventHandlers...)
+					ev := events.NewCompositeWithFields(logFields, httpEventHandlers...)
 					authServer := http.NewServer(httpConfig, source, dyn, ev)
 					group.StartWithContext(ctx, func(ctx context.Context) {
 						defer cancel()
@@ -273,7 +276,9 @@ func Command() *cobra.Command {
 	command.Flags().StringVar(&outputExpression, "output-expression", "", "CEL expression for transforming responses before being sent to clients")
 	command.Flags().StringVar(&certFile, "cert-file", "", "File containing tls certificate")
 	command.Flags().StringVar(&keyFile, "key-file", "", "File containing tls private key")
-	command.Flags().StringVar(&msgFormat, "log-msg-format", "[%s] http: request %s, response: %s\n", "The format in which request logs would be shown in stdout")
+	command.Flags().StringVar(&msgFormat, "log-msg-format", "[%s] http: request %s, response: %s\n", "Format for event messages with timestamp, request JSON and result")
+	command.Flags().Func("log-fields", events.LogFieldsHelp, logFields.Set)
+	command.MarkFlagsMutuallyExclusive("log-msg-format", "log-fields")
 	command.Flags().BoolVar(&eventsEnabled, "events-enabled", false, "Enable k8s events on authz, if not running in k8s this flag won't take effect")
 	command.Flags().BoolVar(&openreportsEnabled, "openreports-enabled", false, "Enable reporting in the openreports format, if not running in k8s or the openreports CRD is not installed this flag won't take effect")
 	command.Flags().StringVar(&reportFlushInterval, "report-flush-interval", "", "how often do results get flushed into the openreports report (if active)")

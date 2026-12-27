@@ -84,11 +84,22 @@ func (a *authorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	response := a.engine.Handle(r.Context(), a.dyn, &httpReq)
+	ctx, eventCtx := r.Context(), context.Background()
+	if events.NeedsRequestFields(a.eventHandler) {
+		attrs := &httpReq.Attributes
+		path := attrs.Path
+		// Only transformed paths can include a query. URL.Path may contain decoded '?' or '#'.
+		if path != r.URL.Path {
+			path = engine.AuditPath(path)
+		}
+		ctx = engine.WithAuditData(ctx, attrs.Method, attrs.Host, path)
+		eventCtx = context.WithoutCancel(ctx)
+	}
+	response := a.engine.Handle(ctx, a.dyn, &httpReq)
 	if response.Error != nil {
 		source = metrics.SourceEngine
 		metrics.RecordHTTPRequestError(r.Context(), httpReq, response.Error)
-		a.eventHandler.Push(context.Background(), time.Now(), httpReq, events.NewResultAccessor(nil, response.Error, response.PolicyName))
+		a.eventHandler.Push(eventCtx, time.Now(), httpReq, events.NewResultAccessor(nil, response.Error, response.PolicyName))
 		writeErrResp(logger, w, response.Error)
 		return
 	}
@@ -108,7 +119,7 @@ func (a *authorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// result will never be nil here because we set it in the block above
-	a.eventHandler.Push(context.Background(), time.Now(), httpReq, events.NewResultAccessor(*result, nil, response.PolicyName))
+	a.eventHandler.Push(eventCtx, time.Now(), httpReq, events.NewResultAccessor(*result, nil, response.PolicyName))
 	defer metrics.RecordHTTPRequest(r.Context(), start, httpReq, result)
 	out, _, err := a.outputProgram.Eval(map[string]any{
 		"object": result,

@@ -47,6 +47,7 @@ func Command() *cobra.Command {
 		imagePullSecrets      []string
 		allowInsecureRegistry bool
 		msgFormat             string
+		logFields             events.LogFields
 		eventsEnabled         bool
 		openreportsEnabled    bool
 		reportFlushInterval   string
@@ -112,6 +113,7 @@ func Command() *cobra.Command {
 						dyn = dynclient
 						// initialize compiler
 						compiler := vpolcompiler.NewCompiler[dynamic.Interface, *authv3.CheckRequest, *authv3.CheckResponse](dynclient)
+						compiler.AuditAnnotations = logFields["auditAnnotations"]
 						namespace, _, err := kubeConfig.Namespace()
 						if err != nil {
 							return fmt.Errorf("failed to get namespace from kubeconfig: %w", err)
@@ -217,6 +219,7 @@ func Command() *cobra.Command {
 						}
 						// initialize compiler
 						compiler := vpolcompiler.NewCompiler[dynamic.Interface, *authv3.CheckRequest, *authv3.CheckResponse](nil)
+						compiler.AuditAnnotations = logFields["auditAnnotations"]
 						extSources, err := utils.GetExternalSources(compiler, nOpts, rOpts, externalPolicySources...)
 						if err != nil {
 							return err
@@ -232,7 +235,7 @@ func Command() *cobra.Command {
 						})
 					}
 
-					ev := events.NewComposite(envoyEventHandlers...)
+					ev := events.NewCompositeWithFields(logFields, envoyEventHandlers...)
 					// auth server
 					authServer := envoy.NewServer(grpcNetwork, grpcAddress, source, dyn, ev)
 					group.StartWithContext(ctx, func(ctx context.Context) {
@@ -258,7 +261,9 @@ func Command() *cobra.Command {
 	command.Flags().BoolVar(&openreportsEnabled, "openreports-enabled", false, "Enable reporting in the openreports format, if not running in k8s or the openreports CRD is not installed this flag won't take effect")
 	command.Flags().StringVar(&reportFlushInterval, "report-flush-interval", "", "how often do results get flushed into the openreports report (if active)")
 	command.Flags().StringVar(&reportsFilter, "reports-filter", "fail,error", "Comma-separated OpenReports results to store: pass,fail,error,warn,skip (does not filter logs or metrics)")
-	command.Flags().StringVar(&msgFormat, "log-msg-format", "[%s] envoy: request %s, response: %s\n", "The format in which request logs would be shown in stdout")
+	command.Flags().StringVar(&msgFormat, "log-msg-format", "[%s] envoy: request %s, response: %s\n", "Format for event messages with timestamp, request JSON and result")
+	command.Flags().Func("log-fields", events.LogFieldsHelp, logFields.Set)
+	command.MarkFlagsMutuallyExclusive("log-msg-format", "log-fields")
 	command.Flags().IntVar(&resultBufSize, "result-buffer-size", 500, "Event buffer size for openreports, note that if the total exceeded the 1MB etcd limit, report flushing will error")
 	clientcmd.BindOverrideFlags(&kubeConfigOverrides, command.Flags(), clientcmd.RecommendedConfigOverrideFlags("kube-"))
 	return command

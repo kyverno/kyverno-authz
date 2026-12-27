@@ -61,7 +61,7 @@ func (k *k8sEventSubscriber[Req]) eventLoop(ctx context.Context) {
 				resultStr = fmt.Sprintf("%v", result)
 			}
 
-			eventMsg := fmt.Sprintf(k.msgFormat,
+			eventMsg := formatMessage(ev.res, k.msgFormat,
 				ev.t.Format(time.RFC3339),
 				string(jsonReq),
 				resultStr,
@@ -105,11 +105,7 @@ func (k *k8sEventSubscriber[Req]) eventLoop(ctx context.Context) {
 }
 
 func (k *k8sEventSubscriber[Req]) Push(ctx context.Context, t time.Time, req Req, res ResultAccessor) {
-	event := event[Req]{
-		t:   t,
-		req: req,
-		res: res,
-	}
+	event := newEvent(t, req, res)
 
 	// try to push the event, drop it if the channel is full
 	select {

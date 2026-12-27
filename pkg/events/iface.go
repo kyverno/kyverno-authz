@@ -20,7 +20,8 @@ type EventIface[Req any] interface {
 }
 
 type CompositeEventSubscriber[Req any] struct {
-	inner []EventIface[Req]
+	inner  []EventIface[Req]
+	fields LogFields
 }
 
 // its must because if there's an invalid type in the accessor the function panics
@@ -85,13 +86,32 @@ type event[Req any] struct {
 	res ResultAccessor
 }
 
-func NewComposite[Req any](subsribers ...EventIface[Req]) EventIface[Req] {
-	return &CompositeEventSubscriber[Req]{
-		inner: subsribers,
+func newEvent[Req any](t time.Time, req Req, res ResultAccessor) event[Req] {
+	ev := event[Req]{t: t, res: res}
+	// A formatted event has everything it needs. Don't queue the original request.
+	if _, ok := res.(formattedResult); !ok {
+		ev.req = req
 	}
+	return ev
+}
+
+func NewComposite[Req any](subscribers ...EventIface[Req]) EventIface[Req] {
+	return NewCompositeWithFields(nil, subscribers...)
+}
+
+func NewCompositeWithFields[Req any](fields LogFields, subscribers ...EventIface[Req]) EventIface[Req] {
+	return &CompositeEventSubscriber[Req]{inner: subscribers, fields: fields}
+}
+
+func NeedsRequestFields[Req any](handler EventIface[Req]) bool {
+	c, ok := handler.(*CompositeEventSubscriber[Req])
+	return ok && (c.fields["method"] || c.fields["host"] || c.fields["path"] || c.fields["auditAnnotations"])
 }
 
 func (c *CompositeEventSubscriber[Req]) Push(ctx context.Context, t time.Time, req Req, res ResultAccessor) {
+	if len(c.fields) != 0 {
+		res = c.fields.format(ctx, t, res)
+	}
 	for _, sub := range c.inner {
 		sub.Push(ctx, t, req, res)
 	}

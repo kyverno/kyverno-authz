@@ -91,11 +91,7 @@ func (o *openreportsEventSubscriber[Req]) Push(ctx context.Context, t time.Time,
 	if decision, _ := res.MustGet(); !o.filter.allows(decision) {
 		return
 	}
-	event := event[Req]{
-		t:   t,
-		req: req,
-		res: res,
-	}
+	event := newEvent(t, req, res)
 	// try to push the event, drop it if the channel is full
 	select {
 	case o.eventChan <- event:
@@ -136,7 +132,7 @@ func (o *openreportsEventSubscriber[Req]) newReportResult(t time.Time, r Req, re
 		resultStr = fmt.Sprintf("%v", res)
 	}
 
-	reportResult.Description = fmt.Sprintf(o.msgFormat,
+	reportResult.Description = formatMessage(resultAccessor, o.msgFormat,
 		t.Format(time.RFC3339),
 		string(jsonStr),
 		resultStr,

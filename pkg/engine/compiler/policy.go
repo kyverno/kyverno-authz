@@ -22,6 +22,7 @@ type compiledPolicy[DATA dynamic.Interface, IN, OUT any] struct {
 	variables       map[string]cel.Program
 	rules           []cel.Program
 	exceptions      []compiledException
+	annotations     map[string]cel.Program
 }
 
 type compiledException struct {
@@ -34,7 +35,7 @@ func (p compiledPolicy[DATA, IN, OUT]) Name() string {
 
 func (p compiledPolicy[DATA, IN, OUT]) Evaluate(ctx context.Context, _ DATA, r IN) (OUT, error) {
 	var zero OUT // create a zero variable of the output type
-	response, err := p.evaluateRules(r)
+	response, err := p.evaluateRules(ctx, r)
 	if err != nil && p.failurePolicy == admissionregistrationv1.Fail {
 		return zero, err
 	}
@@ -90,7 +91,7 @@ func (p compiledPolicy[DATA, IN, OUT]) setupVariables(r IN) (map[string]any, err
 	return data, nil
 }
 
-func (p compiledPolicy[DATA, IN, OUT]) evaluateRules(r IN) (OUT, error) {
+func (p compiledPolicy[DATA, IN, OUT]) evaluateRules(ctx context.Context, r IN) (OUT, error) {
 	var zero OUT // create a zero variable of the output type
 	if match, err := p.match(r); err != nil {
 		return zero, err
@@ -126,6 +127,7 @@ func (p compiledPolicy[DATA, IN, OUT]) evaluateRules(r IN) (OUT, error) {
 			return zero, nil
 		}
 	}
+	recordAuditAnnotations(ctx, r, p.annotations)
 	for _, rule := range p.rules {
 		// evaluate the rule
 		response, err := evaluateRule(rule, data)
