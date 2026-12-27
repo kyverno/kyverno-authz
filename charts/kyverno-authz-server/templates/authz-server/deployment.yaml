@@ -132,6 +132,9 @@ spec:
           - --probes-address=:9080
           - --metrics-address=:9082
           - --kube-policy-source={{ $.Values.config.sources.kube }}
+          {{- with $.Values.config.logFields }}
+          - {{ printf "--log-fields=%s" (join "," .) | quote }}
+          {{- end }}
           {{- range $.Values.config.sources.external }}
           - {{ printf "--external-policy-source=%s" (tpl (toYaml .) $) }}
           {{- end }}

@@ -35,7 +35,8 @@ func NewCompiler[DATA dynamic.Interface, IN, OUT any](client DATA) *compiler[DAT
 }
 
 type compiler[DATA dynamic.Interface, IN, OUT any] struct {
-	client DATA
+	client           DATA
+	AuditAnnotations bool
 }
 
 // exceptions that are passed here are guaranteed to be matching the policy. they are filtered in the kube policy source
@@ -54,6 +55,9 @@ func (c *compiler[DATA, IN, OUT]) Compile(policy *v1.ValidatingPolicy, exception
 		cp.failurePolicy = admissionregistrationv1.Fail
 	} else {
 		cp.failurePolicy = *policy.Spec.FailurePolicy
+	}
+	if c.AuditAnnotations {
+		cp.annotations = compileAuditAnnotations(policy)
 	}
 	return *cp, err
 }

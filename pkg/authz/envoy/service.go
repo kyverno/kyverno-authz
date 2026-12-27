@@ -27,6 +27,10 @@ func (s *service) Check(ctx context.Context, r *authv3.CheckRequest) (*authv3.Ch
 		metrics.RecordAuthzDecision(metrics.ModeEnvoy, decision, source, start)
 	}()
 	// execute check
+	if events.NeedsRequestFields(s.eventHandler) {
+		http := r.GetAttributes().GetRequest().GetHttp()
+		ctx = engine.WithAuditData(ctx, http.GetMethod(), http.GetHost(), engine.AuditPath(http.GetPath()))
+	}
 	response, policyName, err := s.check(ctx, r)
 	// log error if any
 	if err != nil {

@@ -27,6 +27,9 @@ config:
   # -- Authz server type (`envoy` or `http`)
   type: envoy
 
+  # -- Fields to include in JSON event messages. Leave empty to keep the default text format.
+  logFields: []
+
   grpc:
     # -- GRPC network type (tcp, unix, etc.)
     network: tcp
