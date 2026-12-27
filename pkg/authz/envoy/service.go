@@ -26,40 +26,36 @@ func (s *service) Check(ctx context.Context, r *authv3.CheckRequest) (*authv3.Ch
 	defer func() {
 		metrics.RecordAuthzDecision(metrics.ModeEnvoy, decision, source, start)
 	}()
-	// execute check
-	response, policyName, err := s.check(ctx, r)
-	// log error if any
-	if err != nil {
-		source = metrics.SourceEngine
-		metrics.RecordEnvoyRequestError(ctx, r, err)
-		s.eventHandler.Push(ctx, time.Now(), r, events.NewResultAccessor(nil, err, policyName))
-		ctrl.LoggerFrom(ctx).Error(err, "Check failed")
-	} else {
-		if response.GetDeniedResponse() != nil {
-			decision = metrics.DecisionDeny
-			source = metrics.SourcePolicy
-		} else if response.GetOkResponse() != nil {
-			decision = metrics.DecisionAllow
-			source = metrics.SourcePolicy
-		} else {
-			decision = metrics.DecisionAllow
-			source = metrics.SourceDefault
+	out := s.engine.Handle(ctx, s.dynclient, r)
+	response := out.Result
+	if response == nil {
+		response = &authv3.CheckResponse{}
+		if out.Error != nil {
+			source = metrics.SourceEngine
+			metrics.RecordEnvoyRequestError(ctx, r, out.Error)
+			s.eventHandler.Push(ctx, time.Now(), r, events.NewResultAccessor(nil, out.Error, out.PolicyName))
+			ctrl.LoggerFrom(ctx).Error(out.Error, "Check failed")
+			return response, out.Error
 		}
-		defer func() {
-			s.eventHandler.Push(ctx, time.Now(), r, events.NewResultAccessor(response, nil, policyName))
-			metrics.RecordEnvoyRequest(ctx, start, r, response)
-		}()
 	}
-	// return response and error
-	return response, err
-}
 
-func (s *service) check(ctx context.Context, r *authv3.CheckRequest) (_r *authv3.CheckResponse, _policy string, _err error) {
-	// invoke engine
-	response := s.engine.Handle(ctx, s.dynclient, r)
-	if response.Result == nil {
-		// we didn't have a response
-		return &authv3.CheckResponse{}, response.PolicyName, response.Error
+	if response.GetDeniedResponse() != nil {
+		decision = metrics.DecisionDeny
+		source = metrics.SourcePolicy
+	} else if response.GetOkResponse() != nil {
+		decision = metrics.DecisionAllow
+		source = metrics.SourcePolicy
+	} else {
+		decision = metrics.DecisionAllow
+		source = metrics.SourceDefault
 	}
-	return response.Result, response.PolicyName, nil
+	var event events.ResultAccessor
+	if out.Skipped {
+		event = events.SkippedResult{}
+	} else {
+		event = events.NewResultAccessor(response, nil, out.PolicyName)
+	}
+	s.eventHandler.Push(ctx, time.Now(), r, event)
+	metrics.RecordEnvoyRequest(ctx, start, r, response)
+	return response, nil
 }

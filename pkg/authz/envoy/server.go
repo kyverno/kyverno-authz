@@ -5,14 +5,10 @@ import (
 	"net"
 
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
+	"github.com/kyverno/kyverno-authz/pkg/authz"
 	"github.com/kyverno/kyverno-authz/pkg/engine"
 	"github.com/kyverno/kyverno-authz/pkg/events"
-	"github.com/kyverno/kyverno-authz/pkg/metrics"
 	"github.com/kyverno/kyverno-authz/pkg/server"
-	"github.com/kyverno/sdk/core"
-	"github.com/kyverno/sdk/core/dispatchers"
-	"github.com/kyverno/sdk/core/handlers"
-	"github.com/kyverno/sdk/extensions/policy"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
 	"k8s.io/client-go/dynamic"
@@ -22,45 +18,7 @@ func NewServer(network, addr string, source engine.EnvoySource, dynclient dynami
 	return func(ctx context.Context) error {
 		// create a server
 		s := grpc.NewServer()
-		// build the engine
-		engine := core.NewEngine(
-			source,
-			handlers.Handler(
-				dispatchers.Sequential(
-					metrics.MetricsEvaluatorFactory(
-						policy.EvaluatorFactory[engine.EnvoyPolicy](),
-						func(out policy.Evaluation[*authv3.CheckResponse]) string {
-							if out.Error != nil {
-								return metrics.DecisionError
-							}
-							if out.Result == nil {
-								return metrics.DecisionNoMatch
-							}
-							if out.Result.GetDeniedResponse() != nil {
-								return metrics.DecisionDeny
-							}
-							return metrics.DecisionAllow
-						},
-					),
-					func(ctx context.Context, fc core.FactoryContext[engine.EnvoyPolicy, dynamic.Interface, *authv3.CheckRequest]) core.Breaker[engine.EnvoyPolicy, *authv3.CheckRequest, policy.Evaluation[*authv3.CheckResponse]] {
-						return core.MakeBreakerFunc(func(_ context.Context, _ engine.EnvoyPolicy, _ *authv3.CheckRequest, out policy.Evaluation[*authv3.CheckResponse]) bool {
-							return out.Result != nil
-						})
-					},
-				),
-				func(ctx context.Context, fc core.FactoryContext[engine.EnvoyPolicy, dynamic.Interface, *authv3.CheckRequest]) core.Resulter[engine.EnvoyPolicy, *authv3.CheckRequest, policy.Evaluation[*authv3.CheckResponse], engine.Evaluation[*authv3.CheckResponse]] {
-					return engine.NewPolicyResulter[engine.EnvoyPolicy, *authv3.CheckRequest](func(out policy.Evaluation[*authv3.CheckResponse]) bool {
-						return out.Result != nil || out.Error != nil
-					})
-				},
-			),
-		)
-		// setup our authorization service
-		svc := &service{
-			engine:       engine,
-			dynclient:    dynclient,
-			eventHandler: eventHandler,
-		}
+		svc := newService(source, dynclient, eventHandler)
 		// register our authorization service
 		authv3.RegisterAuthorizationServer(s, svc)
 		// register reflection service
@@ -72,5 +30,13 @@ func NewServer(network, addr string, source engine.EnvoySource, dynclient dynami
 		}
 		// run server
 		return server.RunGrpc(ctx, s, l)
+	}
+}
+
+func newService(source engine.EnvoySource, dynclient dynamic.Interface, eventHandler events.EventIface[*authv3.CheckRequest]) *service {
+	return &service{
+		engine:       authz.NewEngine(source, func(r *authv3.CheckResponse) bool { return r.GetDeniedResponse() != nil }),
+		dynclient:    dynclient,
+		eventHandler: eventHandler,
 	}
 }

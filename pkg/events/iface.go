@@ -10,6 +10,7 @@ import (
 )
 
 var (
+	RequestSkipped string = "Skipped"
 	RequestAllowed string = "Allowed"
 	RequestDenied  string = "Denied"
 	RequestErrored string = "Errored"
@@ -32,6 +33,13 @@ type ResultAccessor interface {
 // expose the name of the policy that produced the decision.
 type PolicyNamer interface {
 	PolicyName() string
+}
+
+// SkippedResult represents a request that missed every policy's match conditions.
+type SkippedResult struct{}
+
+func (SkippedResult) MustGet() (string, error) {
+	return RequestSkipped, nil
 }
 
 type resultAccessorImpl struct {
