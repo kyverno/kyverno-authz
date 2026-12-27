@@ -7,117 +7,86 @@ import (
 
 	"github.com/google/cel-go/cel"
 	"github.com/kyverno/kyverno-authz/apis"
+	"github.com/kyverno/kyverno-authz/pkg/authz"
 	kcel "github.com/kyverno/kyverno-authz/pkg/cel"
 	httpcel "github.com/kyverno/kyverno-authz/pkg/cel/libs/authz/http"
 	httpserver "github.com/kyverno/kyverno-authz/pkg/cel/libs/httpserver"
 	"github.com/kyverno/kyverno-authz/pkg/engine"
 	"github.com/kyverno/kyverno-authz/pkg/events"
-	"github.com/kyverno/kyverno-authz/pkg/metrics"
 	"github.com/kyverno/kyverno-authz/pkg/server"
-	"github.com/kyverno/sdk/core"
-	"github.com/kyverno/sdk/core/dispatchers"
-	"github.com/kyverno/sdk/core/handlers"
-	"github.com/kyverno/sdk/extensions/policy"
 	"k8s.io/client-go/dynamic"
 )
 
-func NewServer(config Config, source engine.HTTPSource,
-	dyn dynamic.Interface, eventIface events.EventIface[httpcel.CheckRequest]) server.ServerFunc {
-	return func(ctx context.Context) error {
-		base, err := kcel.NewEnv(apis.EvaluationModeHTTP, dyn)
+func newHandler(config Config, source engine.HTTPSource, dyn dynamic.Interface, eventIface events.EventIface[httpcel.CheckRequest]) (http.Handler, error) {
+	base, err := kcel.NewEnv(apis.EvaluationModeHTTP, dyn)
+	if err != nil {
+		return nil, err
+	}
+	var inputProgram cel.Program
+	if config.InputExpression != "" {
+		// 			config.InputExpression = `
+		// http.CheckRequest{
+		// 	attributes: http.CheckRequestAttributes{
+		// 		method: object.attributes.Header("x-original-method")[0],
+		// 		header: object.attributes.header,
+		// 		host: url(object.attributes.Header("x-original-url")[0]).getHostname(),
+		// 		scheme: url(object.attributes.Header("x-original-url")[0]).getScheme(),
+		// 		path: url(object.attributes.Header("x-original-url")[0]).getEscapedPath(),
+		// 		query: url(object.attributes.Header("x-original-url")[0]).getQuery(),
+		// 		body: object.attributes.body,
+		// 		fragment: "todo",
+		// 	}
+		// }
+		// `
+		inputEnv, err := base.Extend(cel.Variable("object", httpcel.RequestType))
 		if err != nil {
-			return err
+			return nil, err
 		}
-		var inputProgram cel.Program
-		if config.InputExpression != "" {
-			// 			config.InputExpression = `
-			// http.CheckRequest{
-			// 	attributes: http.CheckRequestAttributes{
-			// 		method: object.attributes.Header("x-original-method")[0],
-			// 		header: object.attributes.header,
-			// 		host: url(object.attributes.Header("x-original-url")[0]).getHostname(),
-			// 		scheme: url(object.attributes.Header("x-original-url")[0]).getScheme(),
-			// 		path: url(object.attributes.Header("x-original-url")[0]).getEscapedPath(),
-			// 		query: url(object.attributes.Header("x-original-url")[0]).getQuery(),
-			// 		body: object.attributes.body,
-			// 		fragment: "todo",
-			// 	}
-			// }
-			// `
-			inputEnv, err := base.Extend(cel.Variable("object", httpcel.RequestType))
-			if err != nil {
-				return err
-			}
-			inputAst, issues := inputEnv.Compile(config.InputExpression)
-			if err := issues.Err(); err != nil {
-				return err
-			}
-			program, err := inputEnv.Program(inputAst)
-			if err != nil {
-				return err
-			}
-			inputProgram = program
+		inputAst, issues := inputEnv.Compile(config.InputExpression)
+		if err := issues.Err(); err != nil {
+			return nil, err
 		}
-		if config.OutputExpression == "" {
-			config.OutputExpression = `
+		program, err := inputEnv.Program(inputAst)
+		if err != nil {
+			return nil, err
+		}
+		inputProgram = program
+	}
+	if config.OutputExpression == "" {
+		config.OutputExpression = `
 has(object.ok)
 	? httpserver.HttpResponse{ status: 200 }
 	: httpserver.HttpResponse{ status: 403, body: bytes(object.denied.reason) }
 `
-		}
-		outputEnv, err := base.Extend(
-			cel.Variable("object", httpcel.ResponseType),
-			httpserver.Lib(),
-		)
+	}
+	outputEnv, err := base.Extend(
+		cel.Variable("object", httpcel.ResponseType),
+		httpserver.Lib(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	outputAst, issues := outputEnv.Compile(config.OutputExpression)
+	if err := issues.Err(); err != nil {
+		return nil, err
+	}
+	outputProgram, err := outputEnv.Program(outputAst)
+	if err != nil {
+		return nil, err
+	}
+	e := authz.NewEngine(source, func(r *httpcel.CheckResponse) bool { return r.Denied != nil })
+	mux := http.NewServeMux()
+	mux.Handle("POST /{$}", NewAuthorizer(e, dyn, inputProgram, outputProgram, config.NestedRequest, eventIface))
+	return mux, nil
+}
+
+func NewServer(config Config, source engine.HTTPSource,
+	dyn dynamic.Interface, eventIface events.EventIface[httpcel.CheckRequest]) server.ServerFunc {
+	return func(ctx context.Context) error {
+		mux, err := newHandler(config, source, dyn, eventIface)
 		if err != nil {
 			return err
 		}
-		outputAst, issues := outputEnv.Compile(config.OutputExpression)
-		if err := issues.Err(); err != nil {
-			return err
-		}
-		outputProgram, err := outputEnv.Program(outputAst)
-		if err != nil {
-			return err
-		}
-		// create mux
-		mux := http.NewServeMux()
-		// build the engine
-		engine := core.NewEngine(
-			source,
-			handlers.Handler(
-				dispatchers.Sequential(
-					metrics.MetricsEvaluatorFactory(
-						policy.EvaluatorFactory[engine.HTTPPolicy](),
-						func(out policy.Evaluation[*httpcel.CheckResponse]) string {
-							if out.Error != nil {
-								return metrics.DecisionError
-							}
-							if out.Result == nil {
-								return metrics.DecisionNoMatch
-							}
-							if out.Result.Denied != nil {
-								return metrics.DecisionDeny
-							}
-							return metrics.DecisionAllow
-						},
-					),
-					func(ctx context.Context, fc core.FactoryContext[engine.HTTPPolicy, dynamic.Interface, *httpcel.CheckRequest]) core.Breaker[engine.HTTPPolicy, *httpcel.CheckRequest, policy.Evaluation[*httpcel.CheckResponse]] {
-						return core.MakeBreakerFunc(func(_ context.Context, _ engine.HTTPPolicy, _ *httpcel.CheckRequest, out policy.Evaluation[*httpcel.CheckResponse]) bool {
-							return out.Result != nil
-						})
-					},
-				),
-				func(ctx context.Context, fc core.FactoryContext[engine.HTTPPolicy, dynamic.Interface, *httpcel.CheckRequest]) core.Resulter[engine.HTTPPolicy, *httpcel.CheckRequest, policy.Evaluation[*httpcel.CheckResponse], engine.Evaluation[*httpcel.CheckResponse]] {
-					return engine.NewPolicyResulter[engine.HTTPPolicy, *httpcel.CheckRequest](func(out policy.Evaluation[*httpcel.CheckResponse]) bool {
-						return out.Result != nil || out.Error != nil
-					})
-				},
-			),
-		)
-		// register service
-		a := NewAuthorizer(engine, dyn, inputProgram, outputProgram, config.NestedRequest, eventIface)
-		mux.Handle("POST /{$}", a)
 		// create server
 		s := &http.Server{
 			Addr:    config.Address,

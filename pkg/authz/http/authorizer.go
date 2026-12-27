@@ -107,8 +107,13 @@ func (a *authorizer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		source = metrics.SourcePolicy
 	}
 
-	// result will never be nil here because we set it in the block above
-	a.eventHandler.Push(context.Background(), time.Now(), httpReq, events.NewResultAccessor(*result, nil, response.PolicyName))
+	var event events.ResultAccessor
+	if response.Skipped {
+		event = events.SkippedResult{}
+	} else {
+		event = events.NewResultAccessor(*result, nil, response.PolicyName)
+	}
+	a.eventHandler.Push(context.Background(), time.Now(), httpReq, event)
 	defer metrics.RecordHTTPRequest(r.Context(), start, httpReq, result)
 	out, _, err := a.outputProgram.Eval(map[string]any{
 		"object": result,

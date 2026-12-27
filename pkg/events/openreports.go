@@ -15,14 +15,14 @@ import (
 )
 
 type openreportsEventSubscriber[Req any] struct {
-	// mu guards results and the allowed, denied, and errored counters. The event
-	// loop updates them together and the flush worker reads them together, so a
-	// report snapshot always counts exactly the events it has recorded.
+	// mu keeps the results and summary counters in sync when the flush worker
+	// takes a snapshot while the event loop records new results.
 	mu            sync.Mutex
 	results       *ringBuffer[openreportsv1alpha1.ReportResult]
 	allowed       int
 	denied        int
 	errored       int
+	skipped       int
 	client        openreportsclient.OpenreportsV1alpha1Interface
 	namespace     string
 	reportName    string
@@ -109,17 +109,8 @@ func (o *openreportsEventSubscriber[Req]) newReportResult(t time.Time, r Req, re
 	if namer, ok := resultAccessor.(PolicyNamer); ok {
 		reportResult.Policy = namer.PolicyName()
 	}
-	// ammar: is there a constant provided in the openreports package ?
-	// ammar: we should also have request skipped if it didn't match the conditions
 	res, resultErr := resultAccessor.MustGet()
-	switch res {
-	case RequestAllowed:
-		reportResult.Result = openreportsv1alpha1.Result("pass")
-	case RequestDenied:
-		reportResult.Result = openreportsv1alpha1.Result("fail")
-	case RequestErrored:
-		reportResult.Result = openreportsv1alpha1.Result("error")
-	}
+	reportResult.Result = openreportsv1alpha1.Result(reportResultValue(res))
 	reportResult.Timestamp = metav1.Timestamp{
 		Seconds: t.Unix(),
 		Nanos:   int32(t.Nanosecond()),
@@ -157,6 +148,8 @@ func (o *openreportsEventSubscriber[Req]) record(reportResult *openreportsv1alph
 		o.denied++
 	case openreportsv1alpha1.Result("error"):
 		o.errored++
+	case openreportsv1alpha1.Result("skip"):
+		o.skipped++
 	}
 }
 
@@ -173,6 +166,7 @@ func (o *openreportsEventSubscriber[Req]) newReport() *openreportsv1alpha1.Repor
 			Error: o.errored,
 			Pass:  o.allowed,
 			Fail:  o.denied,
+			Skip:  o.skipped,
 		},
 		Results: o.results.Values(),
 	}
@@ -210,6 +204,7 @@ func (o *openreportsEventSubscriber[Req]) pushReport(ctx context.Context) {
 	rep.Summary.Error = snapshot.Summary.Error
 	rep.Summary.Pass = snapshot.Summary.Pass
 	rep.Summary.Fail = snapshot.Summary.Fail
+	rep.Summary.Skip = snapshot.Summary.Skip
 
 	_, err = o.client.Reports(o.namespace).Update(ctx, rep, metav1.UpdateOptions{})
 	if err != nil {

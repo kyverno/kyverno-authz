@@ -9,6 +9,7 @@ import (
 	"github.com/google/cel-go/common/types/ref"
 	authzcel "github.com/kyverno/kyverno-authz/pkg/cel"
 	"github.com/kyverno/kyverno-authz/pkg/cel/utils"
+	"github.com/kyverno/kyverno-authz/pkg/engine"
 	"go.uber.org/multierr"
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	"k8s.io/apiserver/pkg/cel/lazy"
@@ -32,13 +33,26 @@ func (p compiledPolicy[DATA, IN, OUT]) Name() string {
 	return p.name
 }
 
-func (p compiledPolicy[DATA, IN, OUT]) Evaluate(ctx context.Context, _ DATA, r IN) (OUT, error) {
-	var zero OUT // create a zero variable of the output type
-	response, err := p.evaluateRules(r)
-	if err != nil && p.failurePolicy == admissionregistrationv1.Fail {
-		return zero, err
+func (p compiledPolicy[DATA, IN, OUT]) Evaluate(ctx context.Context, data DATA, r IN) (OUT, error) {
+	out := p.EvaluateWithStatus(ctx, data, r)
+	return out.Result, out.Error
+}
+
+// EvaluateWithStatus distinguishes a match-condition miss from a matched policy
+// that makes no decision, without changing the SDK's Evaluate contract.
+func (p compiledPolicy[DATA, IN, OUT]) EvaluateWithStatus(_ context.Context, _ DATA, r IN) engine.Evaluation[OUT] {
+	var out engine.Evaluation[OUT]
+	match, err := p.match(r)
+	if err == nil && !match {
+		return engine.Evaluation[OUT]{Skipped: true}
 	}
-	return response, nil
+	if err == nil {
+		out.Result, err = p.evaluateRules(r)
+	}
+	if p.failurePolicy == admissionregistrationv1.Fail {
+		out.Error = err
+	}
+	return out
 }
 
 func (p compiledPolicy[DATA, IN, OUT]) match(r IN) (bool, error) {
@@ -92,11 +106,6 @@ func (p compiledPolicy[DATA, IN, OUT]) setupVariables(r IN) (map[string]any, err
 
 func (p compiledPolicy[DATA, IN, OUT]) evaluateRules(r IN) (OUT, error) {
 	var zero OUT // create a zero variable of the output type
-	if match, err := p.match(r); err != nil {
-		return zero, err
-	} else if !match {
-		return zero, nil
-	}
 
 	// ammar: is it ok to pass the variables of the policy to the exception too ? check how kyverno does this
 	data, err := p.setupVariables(r)

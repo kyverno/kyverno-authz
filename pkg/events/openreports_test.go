@@ -10,6 +10,7 @@ import (
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
 	"github.com/go-logr/logr"
 	"github.com/openreports/reports-api/pkg/client/clientset/versioned/fake"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -49,6 +50,7 @@ func TestOpenreportsSnapshotSummaryMatchesResults(t *testing.T) {
 	const events = 500
 	handler := NewOpenreportsSubscriber[string](ctx, events, client.OpenreportsV1alpha1(), nil, logr.Discard(), "report", "default", "[%s] request %s: %s")
 	sub := handler.(*openreportsEventSubscriber[string])
+	results := []ResultAccessor{NewResultAccessor(&authv3.CheckResponse{}, nil), SkippedResult{}}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -59,13 +61,13 @@ func TestOpenreportsSnapshotSummaryMatchesResults(t *testing.T) {
 				}
 				time.Sleep(time.Microsecond)
 			}
-			handler.Push(ctx, time.Now(), "request", NewResultAccessor(&authv3.CheckResponse{}, nil))
+			handler.Push(ctx, time.Now(), "request", results[i%len(results)])
 		}
 	}()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		report := sub.newReport()
-		total := report.Summary.Pass + report.Summary.Fail + report.Summary.Error
+		total := report.Summary.Pass + report.Summary.Fail + report.Summary.Error + report.Summary.Skip
 		require.Equal(t, len(report.Results), total, "summary and results come from different snapshots")
 		if total == events {
 			break
@@ -103,14 +105,16 @@ func TestReportsFilter(t *testing.T) {
 	}{
 		{"fail,error", []string{RequestDenied, RequestErrored}},
 		{"fail", []string{RequestDenied}},
-		{" pass , fail,error,warn,skip", []string{RequestAllowed, RequestDenied, RequestErrored}},
+		{"pass", []string{RequestAllowed}},
+		{"skip", []string{RequestSkipped}},
+		{" pass , fail,error,warn,skip", []string{RequestAllowed, RequestDenied, RequestErrored, RequestSkipped}},
 	} {
 		t.Run(tc.filter, func(t *testing.T) {
 			filter, err := ParseReportsFilter(tc.filter)
 			require.NoError(t, err)
 			// Without a running event loop, the channel holds exactly the events that pass the filter.
-			subscriber := &openreportsEventSubscriber[string]{filter: filter, eventChan: make(chan event[string], 3)}
-			for _, result := range []*resultAccessorImpl{allowed, denied, errored} {
+			subscriber := &openreportsEventSubscriber[string]{filter: filter, eventChan: make(chan event[string], 4)}
+			for _, result := range []ResultAccessor{allowed, denied, errored, SkippedResult{}} {
 				subscriber.Push(context.Background(), time.Now(), "request", result)
 			}
 			var decisions []string
@@ -152,4 +156,28 @@ func TestFilteredReportsSkipExcludedResults(t *testing.T) {
 		return err == nil && report.Summary.Fail == 3 && report.Summary.Error == 1 && report.Summary.Pass == 0 &&
 			len(report.Results) == 2 && report.Results[1].Policy == "broken"
 	}, time.Second, time.Millisecond)
+}
+
+func TestOpenreportsSkippedRequests(t *testing.T) {
+	ctx := t.Context()
+	client := fake.NewSimpleClientset().OpenreportsV1alpha1()
+	filter, err := ParseReportsFilter("skip")
+	require.NoError(t, err)
+	handler := NewOpenreportsSubscriber[string](ctx, 4, client, nil, logr.Discard(), "report", "default", "%[3]s", filter)
+	handler.Push(ctx, time.Now(), "explicit allow", NewResultAccessor(&authv3.CheckResponse{}, nil, "allow"))
+	// Exercise both creation and update of the report.
+	for i := 1; i <= 2; i++ {
+		handler.Push(ctx, time.Now(), "unmatched", SkippedResult{})
+		require.EventuallyWithT(t, func(t *assert.CollectT) {
+			report, err := client.Reports("default").Get(ctx, "report", metav1.GetOptions{})
+			require.NoError(t, err)
+			require.Len(t, report.Results, i)
+			require.Equal(t, i, report.Summary.Skip)
+			require.Zero(t, report.Summary.Pass)
+			result := report.Results[i-1]
+			require.Equal(t, "skip", string(result.Result))
+			require.Equal(t, "Skipped", result.Description)
+			require.Empty(t, result.Policy)
+		}, time.Second, time.Millisecond)
+	}
 }

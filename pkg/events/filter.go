@@ -25,13 +25,19 @@ func (f ReportsFilter) allows(decision string) bool {
 	if f == nil {
 		return true
 	}
+	return f[reportResultValue(decision)]
+}
+
+func reportResultValue(decision string) string {
 	switch decision {
 	case RequestAllowed:
-		return f["pass"]
+		return "pass"
 	case RequestDenied:
-		return f["fail"]
+		return "fail"
 	case RequestErrored:
-		return f["error"]
+		return "error"
+	case RequestSkipped:
+		return "skip"
 	}
-	return false
+	return ""
 }

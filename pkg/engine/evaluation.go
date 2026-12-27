@@ -10,6 +10,8 @@ import (
 type Evaluation[RESULT any] struct {
 	policy.Evaluation[RESULT]
 	PolicyName string
+	// Skipped means every evaluated policy missed its match conditions.
+	Skipped bool
 }
 
 func NewPolicyResulter[POLICY, IN, RESULT any](selected func(policy.Evaluation[RESULT]) bool) core.Resulter[POLICY, IN, policy.Evaluation[RESULT], Evaluation[RESULT]] {
