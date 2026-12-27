@@ -115,12 +115,21 @@ This is useful for distributing versioned policy bundles via registries such as 
 
 ## 3. Policy File Expectations
 
-From each mounted source directory, the Authz Server loads all YAML and JSON files recusively.  
-It expects documents of the following kind:
+The Authz Server reads YAML and JSON files recursively from each external source.
+Use the following API version and kind for a validating policy.
 
-- `#!yaml apiVersion: policies.kyverno.io/v1` and `#!yaml kind: ValidatingPolicy`
+```yaml
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+```
 
-Invalid or non-policy documents are skipped.  
+The Envoy and HTTP servers stop at startup if a source is missing, a file cannot be
+read, or a policy document cannot be parsed or validated. Check the error message,
+correct the source, and restart the server. This prevents serving requests with only
+part of the configured policies.
+
+An empty directory is still valid. The loader skips other file extensions and
+unrelated Kubernetes resources such as ConfigMaps.
 
 ## 4. Helm Integration
 
