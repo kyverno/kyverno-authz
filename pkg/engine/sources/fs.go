@@ -1,12 +1,9 @@
 package sources
 
 import (
-	"context"
 	"fmt"
 	"io/fs"
 	"sync"
-
-	"k8s.io/klog/v2"
 
 	vpolv1 "github.com/kyverno/api/api/policies.kyverno.io/v1"
 	vpolv1alpha1 "github.com/kyverno/api/api/policies.kyverno.io/v1alpha1"
@@ -43,51 +40,49 @@ func defaultLoader(_fs func() (fs.FS, error)) (loader.Loader, error) {
 
 var DefaultLoader = sync.OnceValues(func() (loader.Loader, error) { return defaultLoader(nil) })
 
+// LoadPolicies fails the entire source on load errors so the server cannot
+// start with a partial set of policies.
 func LoadPolicies(f fs.FS) ([]*vpolv1.ValidatingPolicy, []*vpolv1.PolicyException, error) {
 	policies := []*vpolv1.ValidatingPolicy{}
 	policyExceptions := []*vpolv1.PolicyException{}
 
 	err := fs.WalkDir(f, ".", func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil || entry == nil {
-			klog.Errorf("skipping entry %s: walk error: %v", path, walkErr)
+		if walkErr != nil {
+			return fmt.Errorf("failed to walk policy source at %s: %w", path, walkErr)
+		}
+		if entry.IsDir() || !file.IsYamlOrJson(path) {
 			return nil
 		}
-		// process only files
-		if entry.IsDir() {
-			return nil
-		}
-		if !file.IsYaml(entry.Name()) && !file.IsJson(entry.Name()) {
-			return nil
-		}
-		docs, err := getDocuments(context.Background(), f, entry)
+		docs, err := getDocuments(f, path)
 		if err != nil {
-			klog.Errorf("skipping entry %s: failed to read documents: %v", entry.Name(), err)
-			return nil
+			return fmt.Errorf("failed to read %s: %w", path, err)
 		}
-		for _, doc := range docs {
-			ldr, err := DefaultLoader()
-			if err != nil {
-				klog.Errorf("skipping entry %s: failed to create loader: %v", entry.Name(), err)
-				return nil
-			}
+		ldr, err := DefaultLoader()
+		if err != nil {
+			return fmt.Errorf("failed to create policy loader: %w", err)
+		}
+		for i, doc := range docs {
 			gvk, untyped, err := ldr.Load(doc)
 			if err != nil {
-				klog.Errorf("skipping document in %s: failed to load: %v", entry.Name(), err)
-				continue
+				// The loader only has policy schemas. Skip unrelated resources,
+				// but keep parse errors and unsupported policy versions.
+				if gvk.Kind != "" && gvk.Group != vpolGVKv1.Group &&
+					gvk.Kind != vpolGVKv1.Kind && gvk.Kind != polexGVKv1.Kind {
+					continue
+				}
+				return fmt.Errorf("failed to load %s document %d: %w", path, i+1, err)
 			}
 			switch gvk {
 			case vpolGVKv1alpha1, vpolGVKv1beta1, vpolGVKv1:
 				typed, err := convert.To[vpolv1.ValidatingPolicy](untyped)
 				if err != nil {
-					klog.Errorf("skipping document in %s: failed to convert to ValidatingPolicy: %v", entry.Name(), err)
-					continue
+					return fmt.Errorf("failed to convert %s document %d to ValidatingPolicy: %w", path, i+1, err)
 				}
 				policies = append(policies, typed)
 			case polexGVKv1, polexGVKv1alpha1, polexGVKv1beta1:
 				typed, err := convert.To[vpolv1.PolicyException](untyped)
 				if err != nil {
-					klog.Errorf("skipping document in %s: failed to convert to PolicyException: %v", entry.Name(), err)
-					continue
+					return fmt.Errorf("failed to convert %s document %d to PolicyException: %w", path, i+1, err)
 				}
 				policyExceptions = append(policyExceptions, typed)
 			}
@@ -101,29 +96,13 @@ func LoadPolicies(f fs.FS) ([]*vpolv1.ValidatingPolicy, []*vpolv1.PolicyExceptio
 	return policies, policyExceptions, nil
 }
 
-func getDocuments(_ context.Context, f fs.FS, entry fs.DirEntry) ([]document, error) {
-	if entry == nil {
-		return nil, nil
+func getDocuments(f fs.FS, path string) ([]document, error) {
+	data, err := fs.ReadFile(f, path)
+	if err != nil {
+		return nil, err
 	}
-	// if it's a yaml file, it can contain multiple documents
-	if file.IsYaml(entry.Name()) {
-		bytes, err := fs.ReadFile(f, entry.Name())
-		if err != nil {
-			return nil, fmt.Errorf("failed to read file %s: %w", entry.Name(), err)
-		}
-		documents, err := yaml.SplitDocuments(bytes)
-		if err != nil {
-			return nil, fmt.Errorf("failed to split documents: %w", err)
-		}
-		return documents, nil
+	if file.IsYaml(path) {
+		return yaml.SplitDocuments(data)
 	}
-	// if it's a json file, it contains a single document
-	if file.IsJson(entry.Name()) {
-		doc, err := fs.ReadFile(f, entry.Name())
-		if err != nil {
-			return nil, fmt.Errorf("failed to read file %s: %w", entry.Name(), err)
-		}
-		return []document{doc}, nil
-	}
-	return nil, nil
+	return []document{data}, nil
 }

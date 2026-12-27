@@ -1,145 +1,89 @@
 package sources_test
 
-// import (
-// 	"context"
-// 	"testing"
-// 	"testing/fstest"
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
 
-// 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
-// 	"github.com/kyverno/kyverno-authz/apis/v1alpha1"
-// 	"github.com/kyverno/kyverno-authz/pkg/engine"
-// 	"github.com/kyverno/kyverno-authz/pkg/engine/generic/providers"
-// 	"github.com/stretchr/testify/assert"
-// 	"k8s.io/apimachinery/pkg/util/validation/field"
-// )
+	"github.com/kyverno/kyverno-authz/pkg/engine/sources"
+	"github.com/stretchr/testify/require"
+)
 
-// func TestNewFsProvider(t *testing.T) {
-// 	tests := []struct {
-// 		name           string
-// 		files          map[string]string
-// 		expectedError  string
-// 		expectedCount  int
-// 		mockCompileErr bool
-// 	}{
-// 		{
-// 			name: "valid single policy",
-// 			files: map[string]string{
-// 				"policy1.yaml": `
-// apiVersion: envoy.kyverno.io/v1alpha1
-// kind: AuthorizationPolicy
-// metadata:
-//   name: test-policy
-// spec:
-//   allow:
-//     - response: 'envoy.Allowed().Response()'`,
-// 			},
-// 			expectedCount: 1,
-// 		},
-// 		{
-// 			name: "multiple valid policies in single file",
-// 			files: map[string]string{
-// 				"policies.yaml": `
-// apiVersion: envoy.kyverno.io/v1alpha1
-// kind: AuthorizationPolicy
-// metadata:
-//   name: policy1
-// spec:
-//   allow:
-//     - response: 'envoy.Allowed().Response()'
-// ---
-// apiVersion: envoy.kyverno.io/v1alpha1
-// kind: AuthorizationPolicy
-// metadata:
-//   name: policy2
-// spec:
-//   allow:
-//     - response: 'envoy.Allowed().Response()'`,
-// 			},
-// 			expectedCount: 2,
-// 		},
-// 		{
-// 			name: "ignore non-yaml files",
-// 			files: map[string]string{
-// 				"policy.yaml": `
-// apiVersion: envoy.kyverno.io/v1alpha1
-// kind: AuthorizationPolicy
-// metadata:
-//   name: test-policy
-// spec:
-//   allow:
-//     - response: 'envoy.Allowed().Response()'`,
-// 				"readme.txt": "This should be ignored",
-// 			},
-// 			expectedCount: 1,
-// 		},
-// 		{
-// 			name: "invalid yaml content",
-// 			files: map[string]string{
-// 				"invalid.yaml": `invalid: yaml:`,
-// 			},
-// 			expectedCount: 0,
-// 		},
-// 		{
-// 			name:          "directory access",
-// 			files:         nil,
-// 			expectedCount: 0,
-// 		},
-// 	}
+const denyPolicy = `apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: deny-all
+spec:
+  evaluation:
+    mode: Envoy
+  validations:
+  - expression: envoy.Denied(403).Response()
+`
 
-// 	for _, tt := range tests {
-// 		t.Run(tt.name, func(t *testing.T) {
-// 			// Créer un système de fichiers virtuel pour les tests
-// 			fsys := fstest.MapFS{}
-// 			for name, content := range tt.files {
-// 				fsys[name] = &fstest.MapFile{
-// 					Data: []byte(content),
-// 					Mode: 0644,
-// 				}
-// 			}
+func TestLoadPoliciesRejectsInvalidDocuments(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path string
+		data string
+	}{
+		{"malformed YAML", "bad.yaml", "apiVersion: ["},
+		{"malformed JSON", "bad.json", `{"kind":`},
+		{"unknown version", "bad.yml", strings.Replace(denyPolicy, "/v1", "/v9", 1)},
+		{"unknown group", "bad.yaml", strings.Replace(denyPolicy, "policies.kyverno.io", "example.com", 1)},
+		{"unknown kind", "bad.yaml", strings.Replace(denyPolicy, "ValidatingPolicy", "ValidatingPolcy", 1)},
+		{"invalid policy", "bad.yaml", strings.Replace(denyPolicy, "validations:", "unknownField:", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policies, exceptions, err := sources.LoadPolicies(fstest.MapFS{
+				tc.path: {Data: []byte(tc.data)},
+			})
+			require.ErrorContains(t, err, tc.path)
+			require.Nil(t, policies)
+			require.Nil(t, exceptions)
+		})
+	}
+}
 
-// 			// Mock compiler
-// 			mockCompiler := &MockCompiler{
-// 				shouldError: tt.mockCompileErr,
-// 			}
+func TestLoadPoliciesRejectsPartialBundle(t *testing.T) {
+	policies, exceptions, err := sources.LoadPolicies(fstest.MapFS{
+		"team/bundle.yaml": {Data: []byte(denyPolicy + "---\nkind: [")},
+	})
+	require.ErrorContains(t, err, "team/bundle.yaml document 2")
+	require.Nil(t, policies)
+	require.Nil(t, exceptions)
+}
 
-// 			// Create provider
-// 			provider := providers.NewFsProvider(mockCompiler, fsys)
-// 			policies, err := provider.CompiledPolicies(context.Background())
+func TestLoadPoliciesReturnsFilesystemErrors(t *testing.T) {
+	t.Run("missing source", func(t *testing.T) {
+		_, _, err := sources.LoadPolicies(os.DirFS(filepath.Join(t.TempDir(), "missing")))
+		require.ErrorIs(t, err, fs.ErrNotExist)
+	})
+	t.Run("unreadable policy", func(t *testing.T) {
+		_, _, err := sources.LoadPolicies(fstest.MapFS{
+			"team/policy.yaml": {Mode: fs.ModeSymlink, Data: []byte("missing")},
+		})
+		require.ErrorIs(t, err, fs.ErrNotExist)
+		require.ErrorContains(t, err, "team/policy.yaml")
+	})
+}
 
-// 			if tt.expectedError != "" {
-// 				assert.Error(t, err)
-// 				assert.Contains(t, err.Error(), tt.expectedError)
-// 				return
-// 			}
+func TestLoadPoliciesReadsNestedFiles(t *testing.T) {
+	policies, _, err := sources.LoadPolicies(fstest.MapFS{
+		"team/policy.yaml": {Data: []byte(denyPolicy)},
+		"other.yaml":       {Data: []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: other\n")},
+		"README.md":        {Data: []byte("not a policy")},
+	})
+	require.NoError(t, err)
+	require.Len(t, policies, 1)
+	require.Equal(t, "deny-all", policies[0].Name)
+}
 
-// 			assert.NoError(t, err)
-// 			assert.Len(t, policies, tt.expectedCount)
-// 		})
-// 	}
-// }
-
-// // MockCompiler est un mock du Compiler pour les tests
-// type MockCompiler struct {
-// 	shouldError bool
-// }
-
-// func (m *MockCompiler) Compile(policy *v1alpha1.AuthorizationPolicy) (engine.CompiledPolicy, field.ErrorList) {
-// 	if m.shouldError {
-// 		return nil, field.ErrorList{
-// 			&field.Error{
-// 				Type:   field.ErrorTypeInternal,
-// 				Field:  "",
-// 				Detail: "Internal compiler error",
-// 			},
-// 		}
-// 	}
-// 	return &MockCompiledPolicy{}, nil
-// }
-
-// // MockCompiledPolicy est un mock de CompiledPolicy pour les tests
-// type MockCompiledPolicy struct{}
-
-// func (m *MockCompiledPolicy) For(r *authv3.CheckRequest) (engine.PolicyFunc, engine.PolicyFunc) {
-// 	return func() (*authv3.CheckResponse, error) { return nil, nil },
-// 		func() (*authv3.CheckResponse, error) { return nil, nil }
-// }
+func TestLoadPoliciesAcceptsEmptySource(t *testing.T) {
+	policies, exceptions, err := sources.LoadPolicies(fstest.MapFS{})
+	require.NoError(t, err)
+	require.Empty(t, policies)
+	require.Empty(t, exceptions)
+}
